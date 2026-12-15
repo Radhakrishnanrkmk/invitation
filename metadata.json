@@ -1,0 +1,6 @@
+{
+  "name": "Velvet Seal — Luxury 3D Wedding Invitation & CMS",
+  "description": "Cinematic 3D animated digital wedding invitation with interactive wax-seal envelope, scratch-to-reveal date, illustrated couple storybook, sacred ceremonies, and complete admin CMS with live draft-to-publish workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

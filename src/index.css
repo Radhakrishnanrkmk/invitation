@@ -1,0 +1,185 @@
+@import "tailwindcss";
+
+:root {
+  --wedding-bg: #F7F2EA;
+  --wedding-surface: #FBF8F3;
+  --wedding-text: #4A3933;
+  --wedding-primary: #8B5E6F;
+  --wedding-secondary: #C5B1D3;
+  --wedding-accent: #9C4146;
+  --wedding-envelope-primary: #E8D5EC;
+  --wedding-envelope-secondary: #D8BFE0;
+  --wedding-wax: #E5C6DC;
+  --font-heading: 'Cormorant Garamond', Georgia, serif;
+  --font-body: 'Lora', Georgia, serif;
+  --font-script: 'Great Vibes', cursive;
+  --font-ui: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background-color: var(--wedding-bg);
+  color: var(--wedding-text);
+  font-family: var(--font-body);
+  overflow-x: hidden;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.font-wedding-heading {
+  font-family: var(--font-heading);
+}
+
+.font-wedding-body {
+  font-family: var(--font-body);
+}
+
+.font-wedding-script {
+  font-family: var(--font-script);
+}
+
+.font-admin-ui {
+  font-family: var(--font-ui), 'Noto Sans Tamil', sans-serif;
+}
+
+.font-admin-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Luxury Tamil Unicode typography rules — prevents broken ligatures and tight line clipping */
+[data-lang='ta'] {
+  font-family: 'Noto Serif Tamil', 'Noto Sans Tamil', serif;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+[data-lang='ta'] .font-wedding-heading {
+  font-family: 'Noto Serif Tamil', 'Catamaran', serif;
+  letter-spacing: 0.02em !important;
+  text-transform: none !important;
+  line-height: 1.55;
+}
+
+[data-lang='ta'] .font-wedding-body {
+  font-family: 'Noto Serif Tamil', 'Noto Sans Tamil', serif;
+  line-height: 1.85;
+}
+
+[data-lang='ta'] .font-wedding-script {
+  font-family: 'Noto Serif Tamil', 'Catamaran', serif;
+  font-weight: 600;
+  letter-spacing: 0.01em !important;
+  line-height: 1.4;
+}
+
+[data-lang='ta'] .font-admin-ui {
+  font-family: 'Noto Sans Tamil', 'Catamaran', sans-serif;
+  letter-spacing: 0.02em !important;
+  text-transform: none !important;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Luxury subtle paper grain texture (pure CSS/SVG data URI, zero external URLs) */
+.parchment-surface {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.55) 0%, transparent 45%),
+    radial-gradient(circle at 82% 84%, rgba(215, 196, 178, 0.22) 0%, transparent 48%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
+}
+
+/* 3D Envelope & Wax Seal realism helpers */
+.perspective-stage {
+  perspective: 1600px;
+  perspective-origin: 50% 48%;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.wax-seal-shadow {
+  box-shadow:
+    0 12px 26px rgba(96, 58, 92, 0.28),
+    0 4px 10px rgba(96, 58, 92, 0.2),
+    inset 0 2px 5px rgba(255, 255, 255, 0.72),
+    inset 0 -4px 8px rgba(126, 78, 118, 0.34);
+}
+
+.envelope-crease-shadow {
+  filter: drop-shadow(0 6px 14px rgba(102, 66, 108, 0.22));
+}
+
+@keyframes wingFlutterLeft {
+  0%, 100% { transform: perspective(400px) rotateY(0deg); }
+  50% { transform: perspective(400px) rotateY(46deg); }
+}
+
+@keyframes wingFlutterRight {
+  0%, 100% { transform: perspective(400px) rotateY(0deg); }
+  50% { transform: perspective(400px) rotateY(-46deg); }
+}
+
+.animate-wing-left {
+  transform-origin: right center;
+  animation: wingFlutterLeft 0.9s ease-in-out infinite;
+}
+
+.animate-wing-right {
+  transform-origin: left center;
+  animation: wingFlutterRight 0.9s ease-in-out infinite;
+}
+
+@keyframes gentleFloat {
+  0%, 100% { transform: translateY(0px) rotate(-1deg); }
+  50% { transform: translateY(-9px) rotate(1.5deg); }
+}
+
+.animate-gentle-float {
+  animation: gentleFloat 5.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-wing-left,
+  .animate-wing-right,
+  .animate-gentle-float {
+    animation: none !important;
+  }
+}
