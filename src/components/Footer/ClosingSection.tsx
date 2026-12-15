@@ -38,9 +38,11 @@ export function ClosingSection({
             size="md"
           />
 
-          <p className="font-wedding-body mx-auto mt-6 max-w-lg text-base leading-relaxed opacity-85 sm:text-lg">
-            {couple.closingMessage}
-          </p>
+          {couple.closingMessage && (
+            <p className="font-wedding-body mx-auto mt-6 max-w-lg text-base leading-relaxed opacity-85 sm:text-lg">
+              {couple.closingMessage}
+            </p>
+          )}
 
           {couple.closingSubmessage && (
             <p className="font-wedding-body mx-auto mt-5 max-w-md text-sm leading-relaxed italic opacity-75 sm:text-base">
@@ -49,26 +51,34 @@ export function ClosingSection({
           )}
 
           {/* Stacked Calligraphic Couple Names */}
-          <div className="mt-10 flex flex-col items-center">
-            <span
-              className={`font-wedding-script leading-none ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
-              style={{ color: theme.primaryColor }}
-            >
-              {couple.groomName}
-            </span>
-            <span
-              className={`font-wedding-script my-2 ${language === 'ta' ? 'text-xl sm:text-2xl' : 'text-3xl sm:text-4xl'}`}
-              style={{ color: '#B89B72' }}
-            >
-              {ui.andConnector}
-            </span>
-            <span
-              className={`font-wedding-script leading-none ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
-              style={{ color: theme.primaryColor }}
-            >
-              {couple.brideName}
-            </span>
-          </div>
+          {(couple.groomName || couple.brideName) && (
+            <div className="mt-10 flex flex-col items-center">
+              {couple.groomName && (
+                <span
+                  className={`font-wedding-script leading-none ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
+                  style={{ color: theme.primaryColor }}
+                >
+                  {couple.groomName}
+                </span>
+              )}
+              {couple.groomName && couple.brideName && (
+                <span
+                  className={`font-wedding-script my-2 ${language === 'ta' ? 'text-xl sm:text-2xl' : 'text-3xl sm:text-4xl'}`}
+                  style={{ color: '#B89B72' }}
+                >
+                  {ui.andConnector}
+                </span>
+              )}
+              {couple.brideName && (
+                <span
+                  className={`font-wedding-script leading-none ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
+                  style={{ color: theme.primaryColor }}
+                >
+                  {couple.brideName}
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="mx-auto mt-12 flex items-center justify-center gap-3" aria-hidden="true">
             <span className="h-px w-12 bg-[#D7C9B7]" />
@@ -76,11 +86,13 @@ export function ClosingSection({
             <span className="h-px w-12 bg-[#D7C9B7]" />
           </div>
 
-          <p
-            className={`font-wedding-script mt-6 opacity-75 ${language === 'ta' ? 'text-lg' : 'text-2xl'}`}
-          >
-            {couple.footerNote}
-          </p>
+          {couple.footerNote && (
+            <p
+              className={`font-wedding-script mt-6 opacity-75 ${language === 'ta' ? 'text-lg' : 'text-2xl'}`}
+            >
+              {couple.footerNote}
+            </p>
+          )}
 
           {!isPreview && (
             <div className="mt-8 flex flex-wrap items-center justify-center gap-5 text-xs opacity-65">

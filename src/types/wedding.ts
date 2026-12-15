@@ -31,8 +31,8 @@ export interface DateSettings {
   kicker: string;
   heading: string;
   scratchSubtitle: string;
-  weddingDateISO: string; // e.g. "2026-12-30T06:00:00"
-  receptionDateISO: string; // e.g. "2026-12-31T18:30:00"
+  weddingDateISO: string; // ISO-8601 local date-time string
+  receptionDateISO: string; // ISO-8601 local date-time string
   countdownDateISO: string; // target ISO date for countdown
   ceremonyTimeLabel: string;
   poeticCaption: string;

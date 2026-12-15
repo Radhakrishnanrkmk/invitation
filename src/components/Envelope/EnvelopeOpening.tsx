@@ -221,42 +221,52 @@ export function EnvelopeOpening({
         style={{ backgroundColor: theme.backgroundColor }}
       >
         <div className="mx-auto flex max-w-md flex-col items-center">
-          <span
-            className="font-wedding-script text-4xl sm:text-5xl"
-            style={{ color: '#9D836E' }}
-          >
-            {couple.coupleInitials}
-          </span>
-          <p
-            className="font-wedding-heading mt-1 text-[11px] tracking-[0.34em] uppercase"
-            style={{ color: '#A38C78' }}
-          >
-            {couple.envelopeSubtitle}
-          </p>
+          {couple.coupleInitials && (
+            <span
+              className="font-wedding-script text-4xl sm:text-5xl"
+              style={{ color: '#9D836E' }}
+            >
+              {couple.coupleInitials}
+            </span>
+          )}
+          {couple.envelopeSubtitle && (
+            <p
+              className="font-wedding-heading mt-1 text-[11px] tracking-[0.34em] uppercase"
+              style={{ color: '#A38C78' }}
+            >
+              {couple.envelopeSubtitle}
+            </p>
+          )}
 
-          {/* Iconic ivory-gold butterfly reveal from frame 00:07 */}
-          <div ref={butterflyRef} className="relative my-6 h-48 w-48 sm:h-56 sm:w-56">
-            <img
-              src={couple.heroButterflyImage}
-              alt="Ivory and gold butterfly emblem"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-contain mix-blend-multiply drop-shadow-[0_18px_22px_rgba(92,70,52,0.16)]"
-            />
+          {/* Optional centerpiece illustration */}
+          <div ref={butterflyRef} className={couple.heroButterflyImage ? 'relative my-6 h-48 w-48 sm:h-56 sm:w-56' : 'relative my-3'}>
+            {couple.heroButterflyImage && (
+              <img
+                src={couple.heroButterflyImage}
+                alt={couple.envelopeSubtitle || couple.welcomeHeading}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-contain mix-blend-multiply drop-shadow-[0_18px_22px_rgba(92,70,52,0.16)]"
+              />
+            )}
           </div>
 
           <div ref={inviteTextRef} className="mt-2 space-y-2">
-            <p
-              className="font-wedding-heading text-xs tracking-[0.28em]"
-              style={{ color: '#8E755B' }}
-            >
-              {couple.welcomeEyebrow}
-            </p>
-            <h2
-              className="font-wedding-heading text-3xl font-normal tracking-[0.18em] sm:text-4xl"
-              style={{ color: '#A38452' }}
-            >
-              {couple.welcomeHeading}
-            </h2>
+            {couple.welcomeEyebrow && (
+              <p
+                className="font-wedding-heading text-xs tracking-[0.28em]"
+                style={{ color: '#8E755B' }}
+              >
+                {couple.welcomeEyebrow}
+              </p>
+            )}
+            {couple.welcomeHeading && (
+              <h2
+                className="font-wedding-heading text-3xl font-normal tracking-[0.18em] sm:text-4xl"
+                style={{ color: '#A38452' }}
+              >
+                {couple.welcomeHeading}
+              </h2>
+            )}
           </div>
         </div>
       </div>
@@ -277,18 +287,22 @@ export function EnvelopeOpening({
         >
           <EmbossedFloralArtwork side="top" />
           <div className="relative z-10 flex flex-col items-center pt-14 text-center sm:pt-16">
-            <h1
-              className="font-wedding-script text-5xl drop-shadow-[0_2px_6px_rgba(125,84,132,0.22)] sm:text-6xl"
-              style={{ color: '#FFFFFF' }}
-            >
-              {couple.coupleInitials}
-            </h1>
-            <p
-              className="font-wedding-heading mt-1.5 text-[11px] font-medium tracking-[0.36em] uppercase sm:text-xs"
-              style={{ color: 'rgba(255,255,255,0.92)' }}
-            >
-              {couple.envelopeSubtitle}
-            </p>
+            {couple.coupleInitials && (
+              <h1
+                className="font-wedding-script text-5xl drop-shadow-[0_2px_6px_rgba(125,84,132,0.22)] sm:text-6xl"
+                style={{ color: '#FFFFFF' }}
+              >
+                {couple.coupleInitials}
+              </h1>
+            )}
+            {couple.envelopeSubtitle && (
+              <p
+                className="font-wedding-heading mt-1.5 text-[11px] font-medium tracking-[0.36em] uppercase sm:text-xs"
+                style={{ color: 'rgba(255,255,255,0.92)' }}
+              >
+                {couple.envelopeSubtitle}
+              </p>
+            )}
           </div>
         </div>
 

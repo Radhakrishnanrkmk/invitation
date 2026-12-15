@@ -394,7 +394,9 @@ export function AdminDashboard({
                 <p className="mt-0.5 text-[11px] text-slate-500">
                   {cms.hasUnpublishedChanges || hasLocalEdits
                     ? 'Unsaved or unpublished draft changes pending'
-                    : `Live at v${cms.publishedVersionNumber}`}
+                    : cms.publishedVersionNumber > 0
+                      ? `Live at v${cms.publishedVersionNumber}`
+                      : 'Not published yet — public site is empty'}
                 </p>
               )}
             </div>

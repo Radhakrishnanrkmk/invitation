@@ -11,8 +11,10 @@ import { CeremoniesSection } from '../components/Ceremonies/CeremoniesSection.ts
 import { PhotoGallerySection } from '../components/Gallery/PhotoGallerySection.tsx';
 import { ClosingSection } from '../components/Footer/ClosingSection.tsx';
 import { LanguageSwitcher } from '../components/LanguageSwitcher.tsx';
+import { EmptyInvitationState } from '../components/EmptyInvitationState.tsx';
 import {
   getVisibilityMap,
+  hasWeddingContent,
   hydrateWeddingContent,
   resolveLocalizedContent,
 } from '../data/defaultContent.ts';
@@ -40,6 +42,7 @@ export function WeddingPage({
   const setLanguage = onLanguageChange ?? setInternalLang;
 
   const hydrated = useMemo(() => hydrateWeddingContent(rawContent), [rawContent]);
+  const hasAnyContent = useMemo(() => hasWeddingContent(hydrated), [hydrated]);
   const content = useMemo(
     () => resolveLocalizedContent(hydrated, language),
     [hydrated, language],
@@ -48,7 +51,7 @@ export function WeddingPage({
   const ui = UI_TRANSLATIONS[language];
 
   const envelopeAllowed =
-    visibility.openingEnvelope && content.animations.enableOpeningEnvelope;
+    hasAnyContent && visibility.openingEnvelope && content.animations.enableOpeningEnvelope;
 
   const [envelopeOpen, setEnvelopeOpen] = useState<boolean>(!envelopeAllowed);
   const [musicPlaying, setMusicPlaying] = useState(false);
@@ -61,7 +64,20 @@ export function WeddingPage({
 
   useEffect(() => {
     if (isPreview) return;
-    document.title = `${content.couple.groomName} & ${content.couple.brideName} — ${content.couple.envelopeSubtitle}`;
+    const names = [content.couple.groomName, content.couple.brideName]
+      .map((n) => n.trim())
+      .filter(Boolean)
+      .join(' & ');
+    const subtitle = content.couple.envelopeSubtitle.trim();
+    if (names && subtitle) {
+      document.title = `${names} — ${subtitle}`;
+    } else if (names) {
+      document.title = names;
+    } else if (subtitle) {
+      document.title = subtitle;
+    } else {
+      document.title = ui.defaultPageTitle;
+    }
     document.documentElement.lang = language;
   }, [
     content.couple.groomName,
@@ -69,6 +85,7 @@ export function WeddingPage({
     content.couple.envelopeSubtitle,
     language,
     isPreview,
+    ui.defaultPageTitle,
   ]);
 
   useEffect(() => {
@@ -265,6 +282,17 @@ export function WeddingPage({
         return null;
     }
   };
+
+  if (!hasAnyContent) {
+    return (
+      <EmptyInvitationState
+        language={language}
+        onLanguageChange={setLanguage}
+        onNavigateAdmin={onNavigateAdmin}
+        isPreview={isPreview}
+      />
+    );
+  }
 
   return (
     <div

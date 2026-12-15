@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_WEDDING_CONTENT } from './data/defaultContent.ts';
+import { EmptyInvitationState } from './components/EmptyInvitationState.tsx';
+import { hasWeddingContent } from './data/defaultContent.ts';
+import { UI_TRANSLATIONS } from './data/i18n.ts';
 import { AdminDashboard } from './pages/AdminDashboard.tsx';
 import { AdminLogin } from './pages/AdminLogin.tsx';
 import { WeddingPage } from './pages/WeddingPage.tsx';
@@ -8,7 +10,7 @@ import {
   getAdminSession,
   subscribePublishEvents,
 } from './services/contentService.ts';
-import type { WeddingContent } from './types/wedding.ts';
+import type { Language, WeddingContent } from './types/wedding.ts';
 
 function getRouteFromPath(): 'public' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'public';
@@ -16,6 +18,7 @@ function getRouteFromPath(): 'public' | 'admin' {
 
 export default function App() {
   const [route, setRoute] = useState<'public' | 'admin'>(getRouteFromPath);
+  const [publicLang, setPublicLang] = useState<Language>('ta');
   const [publishedContent, setPublishedContent] = useState<WeddingContent | null>(null);
   const [loadingPublic, setLoadingPublic] = useState(true);
   const [adminEmail, setAdminEmail] = useState<string | null>(() => getAdminSession().email);
@@ -32,9 +35,9 @@ export default function App() {
   const loadPublished = useCallback(async () => {
     try {
       const res = await fetchPublishedWeddingContent();
-      setPublishedContent(res.content);
+      setPublishedContent(res.isPublished && res.content ? res.content : null);
     } catch {
-      setPublishedContent((prev) => prev ?? DEFAULT_WEDDING_CONTENT);
+      setPublishedContent(null);
     } finally {
       setLoadingPublic(false);
     }
@@ -52,6 +55,13 @@ export default function App() {
       window.removeEventListener('popstate', onPopState);
     };
   }, [loadPublished]);
+
+  useEffect(() => {
+    if (route === 'public' && (!publishedContent || !hasWeddingContent(publishedContent))) {
+      document.title = UI_TRANSLATIONS[publicLang].defaultPageTitle;
+      document.documentElement.lang = publicLang;
+    }
+  }, [route, publishedContent, publicLang]);
 
   if (route === 'admin') {
     if (!adminEmail || !getAdminSession().token) {
@@ -78,23 +88,35 @@ export default function App() {
     );
   }
 
-  if (loadingPublic || !publishedContent) {
+  if (loadingPublic) {
     return (
       <div
-        data-lang="ta"
+        data-lang={publicLang}
         className="flex min-h-screen flex-col items-center justify-center bg-[#E8D5EC] px-6 text-center"
       >
         <div className="h-14 w-14 animate-pulse rounded-full border-2 border-white/70 bg-white/30" />
         <p className="font-wedding-heading mt-4 text-sm text-purple-950/80">
-          திருமண அழைப்பிதழ் தயாராகிறது
+          {UI_TRANSLATIONS[publicLang].preparingInvitation}
         </p>
       </div>
+    );
+  }
+
+  if (!publishedContent || !hasWeddingContent(publishedContent)) {
+    return (
+      <EmptyInvitationState
+        language={publicLang}
+        onLanguageChange={setPublicLang}
+        onNavigateAdmin={() => navigate('admin')}
+      />
     );
   }
 
   return (
     <WeddingPage
       content={publishedContent}
+      language={publicLang}
+      onLanguageChange={setPublicLang}
       onNavigateAdmin={() => navigate('admin')}
     />
   );

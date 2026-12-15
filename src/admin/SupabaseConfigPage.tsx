@@ -557,7 +557,7 @@ export function SupabaseConfigPage({
               type="text"
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
-              placeholder="e.g., Hemasree & Hemnath Production"
+              placeholder="e.g., Wedding Production"
               maxLength={80}
               className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
             />

@@ -10,7 +10,7 @@ interface SacredEmblemProps {
 export function SacredEmblem({
   style,
   color,
-  initials = 'H & H',
+  initials = '',
   size = 'md',
 }: SacredEmblemProps) {
   if (style === 'none') return null;
@@ -37,6 +37,7 @@ export function SacredEmblem({
   }
 
   if (style === 'monogram') {
+    if (!initials.trim()) return null;
     return (
       <div
         className={`mx-auto flex items-center justify-center rounded-full border ${dim}`}

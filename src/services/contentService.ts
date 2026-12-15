@@ -1,4 +1,8 @@
-import { DEFAULT_WEDDING_CONTENT, hydrateWeddingContent } from '../data/defaultContent.ts';
+import {
+  createEmptyWeddingContent,
+  hasWeddingContent,
+  hydrateWeddingContent,
+} from '../data/defaultContent.ts';
 import type {
   PublicSupabaseRuntimeConfig,
   SupabaseConfigSummary,
@@ -129,9 +133,10 @@ function authHeaders(extra: Record<string, string> = {}): HeadersInit {
 }
 
 export interface PublicContentResponse {
-  content: WeddingContent;
+  content: WeddingContent | null;
   versionNumber: number;
   lastPublishedAt: string;
+  isPublished: boolean;
 }
 
 export async function fetchPublishedWeddingContent(): Promise<PublicContentResponse> {
@@ -143,35 +148,53 @@ export async function fetchPublishedWeddingContent(): Promise<PublicContentRespo
         .from('public_wedding_site')
         .select('content, version_number, last_published_at')
         .maybeSingle();
-      if (!error && data?.content) {
-        return {
-          content: hydrateWeddingContent(data.content as WeddingContent),
-          versionNumber: Number(data.version_number ?? 1),
-          lastPublishedAt: String(data.last_published_at ?? new Date().toISOString()),
-        };
+      if (!error && data?.content && Number(data.version_number ?? 0) > 0) {
+        const hydrated = hydrateWeddingContent(data.content as WeddingContent);
+        if (hasWeddingContent(hydrated)) {
+          return {
+            content: hydrated,
+            versionNumber: Number(data.version_number ?? 1),
+            lastPublishedAt: String(data.last_published_at ?? ''),
+            isPublished: true,
+          };
+        }
       }
     } catch {
-      // Gracefully fall back if Supabase tables are not yet seeded
+      // Supabase tables may not be populated yet — fall through cleanly without demo content
     }
   }
 
   try {
     const res = await fetch('/api/public/content', { cache: 'no-store' });
     const parsed = await safeReadJson<PublicContentResponse>(res);
-    if (res.ok && parsed.isJson && parsed.data?.content) {
+    if (res.ok && parsed.isJson && parsed.data) {
+      if (parsed.data.isPublished && parsed.data.content) {
+        const hydrated = hydrateWeddingContent(parsed.data.content);
+        if (hasWeddingContent(hydrated)) {
+          return {
+            content: hydrated,
+            versionNumber: Number(parsed.data.versionNumber ?? 1),
+            lastPublishedAt: String(parsed.data.lastPublishedAt ?? ''),
+            isPublished: true,
+          };
+        }
+      }
       return {
-        ...parsed.data,
-        content: hydrateWeddingContent(parsed.data.content),
+        content: null,
+        versionNumber: 0,
+        lastPublishedAt: '',
+        isPublished: false,
       };
     }
   } catch {
-    // Static deployment without Express API route — fall back to default content
+    // Static deployment without Express API route — return clean unpublished state
   }
 
   return {
-    content: hydrateWeddingContent(DEFAULT_WEDDING_CONTENT),
-    versionNumber: 1,
-    lastPublishedAt: new Date().toISOString(),
+    content: null,
+    versionNumber: 0,
+    lastPublishedAt: '',
+    isPublished: false,
   };
 }
 
@@ -406,15 +429,13 @@ function hydrateCmsState(cms: CmsState): CmsState {
 }
 
 function buildDefaultCmsState(): CmsState {
-  const now = new Date().toISOString();
-  const initial = hydrateWeddingContent(DEFAULT_WEDDING_CONTENT);
   return {
-    draft: initial,
-    published: initial,
+    draft: createEmptyWeddingContent(),
+    published: createEmptyWeddingContent(),
     hasUnpublishedChanges: false,
-    lastDraftSavedAt: now,
-    lastPublishedAt: now,
-    publishedVersionNumber: 1,
+    lastDraftSavedAt: '',
+    lastPublishedAt: '',
+    publishedVersionNumber: 0,
     versions: [],
   };
 }
@@ -450,13 +471,14 @@ export async function fetchAdminCmsState(): Promise<{
       };
     }
 
+    const pubVersion = Number(data.published_version_number ?? 0);
     const cms: CmsState = hydrateCmsState({
       draft: data.draft_payload as WeddingContent,
       published: data.published_payload as WeddingContent,
       hasUnpublishedChanges: Boolean(data.has_unpublished_changes),
-      lastDraftSavedAt: String(data.last_draft_saved_at),
-      lastPublishedAt: String(data.last_published_at),
-      publishedVersionNumber: Number(data.published_version_number ?? 1),
+      lastDraftSavedAt: data.last_draft_saved_at ? String(data.last_draft_saved_at) : '',
+      lastPublishedAt: pubVersion > 0 && data.last_published_at ? String(data.last_published_at) : '',
+      publishedVersionNumber: pubVersion,
       versions: (versionsData || []).map((v) => ({
         id: String(v.id),
         versionNumber: Number(v.version_number),
@@ -506,13 +528,12 @@ export async function saveDraftContent(draft: WeddingContent): Promise<CmsState>
     const { error } = await client.from('wedding_settings').upsert({
       id: 'primary',
       draft_payload: hydratedDraft,
-      published_payload: existing?.published_payload ?? hydratedDraft,
+      published_payload: existing?.published_payload ?? createEmptyWeddingContent(),
       draft_translations_ta: hydratedDraft.translations?.ta ?? {},
-      published_translations_ta:
-        existing?.published_translations_ta ?? hydratedDraft.translations?.ta ?? {},
+      published_translations_ta: existing?.published_translations_ta ?? {},
       section_visibility: hydratedDraft.sectionVisibility ?? [],
       has_unpublished_changes: true,
-      published_version_number: existing?.published_version_number ?? 1,
+      published_version_number: existing?.published_version_number ?? 0,
       last_draft_saved_at: now,
       last_published_at: existing?.last_published_at ?? now,
     });

@@ -310,15 +310,22 @@ export function CoupleDateEditor({
               Opening Centerpiece Illustration (Shared across languages)
             </label>
             <div className="mt-2 flex flex-wrap items-center gap-4">
-              <img
-                src={hydrated.couple.heroButterflyImage}
-                alt="Centerpiece preview"
-                referrerPolicy="no-referrer"
-                className="h-16 w-16 rounded-lg border border-slate-200 bg-[#F7F2EA] object-contain p-1"
-              />
+              {hydrated.couple.heroButterflyImage ? (
+                <img
+                  src={hydrated.couple.heroButterflyImage}
+                  alt="Centerpiece preview"
+                  referrerPolicy="no-referrer"
+                  className="h-16 w-16 rounded-lg border border-slate-200 bg-[#F7F2EA] object-contain p-1"
+                />
+              ) : (
+                <div className="flex h-16 w-16 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-[10px] text-slate-400">
+                  No Image
+                </div>
+              )}
               <input
                 type="text"
                 value={hydrated.couple.heroButterflyImage}
+                placeholder="Upload an image or paste an https:// image URL"
                 onChange={(e) => updateCouple({ heroButterflyImage: e.target.value })}
                 className="min-w-[220px] flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
               />

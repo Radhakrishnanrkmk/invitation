@@ -86,7 +86,12 @@ export function PublishManager({
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-xs font-medium text-slate-500">Publication Status</p>
           <div className="mt-2 flex items-center gap-2">
-            {isDirty ? (
+            {cms.publishedVersionNumber === 0 ? (
+              <>
+                <Clock className="h-5 w-5 text-slate-500" />
+                <span className="text-base font-semibold text-slate-700">Not Published Yet</span>
+              </>
+            ) : isDirty ? (
               <>
                 <AlertCircle className="h-5 w-5 text-amber-600" />
                 <span className="text-base font-semibold text-amber-700">Draft Pending</span>
@@ -99,7 +104,9 @@ export function PublishManager({
             )}
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Version v{cms.publishedVersionNumber} live to guests
+            {cms.publishedVersionNumber > 0
+              ? `Version v${cms.publishedVersionNumber} live to guests`
+              : 'Public site displays empty state until published'}
           </p>
         </div>
 
@@ -233,6 +240,11 @@ export function PublishManager({
         </div>
 
         <div className="mt-3 divide-y divide-slate-100">
+          {cms.versions.length === 0 && (
+            <p className="py-6 text-center text-xs text-slate-500">
+              No versions published yet. Enter your wedding details and click Publish Changes to go live.
+            </p>
+          )}
           {cms.versions.map((ver) => (
             <div
               key={ver.id}

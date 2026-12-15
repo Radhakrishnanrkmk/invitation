@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { DEFAULT_WEDDING_CONTENT, hydrateWeddingContent } from './src/data/defaultContent.ts';
+import { createEmptyWeddingContent, hydrateWeddingContent } from './src/data/defaultContent.ts';
 import { SupabaseConfigManager } from './src/server/supabaseConfigStore.ts';
 import type { CmsState, MediaAsset, PublishedVersion, WeddingContent } from './src/types/wedding.ts';
 
@@ -95,77 +95,18 @@ function deepClone<T>(value: T): T {
 }
 
 function createInitialStore(): PersistedStore {
-  const now = new Date().toISOString();
-  const initialContent = deepClone(DEFAULT_WEDDING_CONTENT);
-  const initialVersion: PublishedVersion = {
-    id: `v1-${Date.now()}`,
-    versionNumber: 1,
-    publishedAt: now,
-    publishedBy: 'Initial Seed',
-    note: 'Initial wedding invitation release',
-    content: deepClone(initialContent),
-  };
   return {
     admin: null,
     cms: {
-      draft: deepClone(initialContent),
-      published: deepClone(initialContent),
+      draft: createEmptyWeddingContent(),
+      published: createEmptyWeddingContent(),
       hasUnpublishedChanges: false,
-      lastDraftSavedAt: now,
-      lastPublishedAt: now,
-      publishedVersionNumber: 1,
-      versions: [initialVersion],
+      lastDraftSavedAt: '',
+      lastPublishedAt: '',
+      publishedVersionNumber: 0,
+      versions: [],
     },
-    media: [
-      {
-        id: 'seed-butterfly',
-        name: 'Ivory & Gold Butterfly',
-        url: '/src/assets/images/hero_butterfly_ivory_1797331646090.jpg',
-        mimeType: 'image/jpeg',
-        size: 184000,
-        uploadedAt: now,
-      },
-      {
-        id: 'seed-story-1',
-        name: 'Campus Courtyard',
-        url: '/src/assets/images/story_college_meet_1797331650421.jpg',
-        mimeType: 'image/jpeg',
-        size: 242000,
-        uploadedAt: now,
-      },
-      {
-        id: 'seed-story-2',
-        name: 'Library Coffee Friends',
-        url: '/src/assets/images/story_coffee_friends_1797331647752.jpg',
-        mimeType: 'image/jpeg',
-        size: 238000,
-        uploadedAt: now,
-      },
-      {
-        id: 'seed-story-3',
-        name: 'Golden Sunset Lake',
-        url: '/src/assets/images/story_sunset_love_1797331648323.jpg',
-        mimeType: 'image/jpeg',
-        size: 256000,
-        uploadedAt: now,
-      },
-      {
-        id: 'seed-wedding',
-        name: 'Temple Mandapam Muhurtham',
-        url: '/src/assets/images/ceremony_wedding_mandap_1797331650651.jpg',
-        mimeType: 'image/jpeg',
-        size: 274000,
-        uploadedAt: now,
-      },
-      {
-        id: 'seed-reception',
-        name: 'Starlit Palace Reception',
-        url: '/src/assets/images/ceremony_reception_night_1797331649042.jpg',
-        mimeType: 'image/jpeg',
-        size: 268000,
-        uploadedAt: now,
-      },
-    ],
+    media: [],
   };
 }
 
@@ -215,7 +156,7 @@ function isValidSafeUrl(value: string): boolean {
 function sanitizeContentUrls(content: WeddingContent): WeddingContent {
   const safe = hydrateWeddingContent(deepClone(content));
   if (!isValidSafeUrl(safe.couple.heroButterflyImage)) {
-    safe.couple.heroButterflyImage = DEFAULT_WEDDING_CONTENT.couple.heroButterflyImage;
+    safe.couple.heroButterflyImage = '';
   }
   safe.story.entries = safe.story.entries.map((entry) => ({
     ...entry,
@@ -321,10 +262,12 @@ async function startServer() {
   // =========================================================================
   app.get('/api/public/content', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const isPublished = store.cms.publishedVersionNumber > 0;
     res.json({
-      content: store.cms.published,
-      versionNumber: store.cms.publishedVersionNumber,
-      lastPublishedAt: store.cms.lastPublishedAt,
+      content: isPublished ? store.cms.published : null,
+      versionNumber: isPublished ? store.cms.publishedVersionNumber : 0,
+      lastPublishedAt: isPublished ? store.cms.lastPublishedAt : '',
+      isPublished,
     });
   });
 

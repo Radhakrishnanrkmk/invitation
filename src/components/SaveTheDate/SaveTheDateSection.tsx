@@ -44,9 +44,10 @@ export function SaveTheDateSection({
   const ui = UI_TRANSLATIONS[language];
 
   const parsedDate = useMemo(() => {
+    if (!dates.weddingDateISO?.trim()) return null;
     const d = new Date(dates.weddingDateISO);
     if (Number.isNaN(d.getTime())) {
-      return { month: ui.months[11], day: '30', year: '2026' };
+      return null;
     }
     return {
       month: ui.months[d.getMonth()] || ui.months[0],
@@ -54,6 +55,11 @@ export function SaveTheDateSection({
       year: String(d.getFullYear()),
     };
   }, [dates.weddingDateISO, ui.months]);
+
+  const countdownTarget = (dates.countdownDateISO || dates.weddingDateISO || '').trim();
+  const hasValidCountdown = Boolean(
+    countdownTarget && !Number.isNaN(new Date(countdownTarget).getTime()),
+  );
 
   const [revealed, setRevealed] = useState({
     month: !dates.enableScratchReveal,
@@ -68,20 +74,20 @@ export function SaveTheDateSection({
   }, [dates.enableScratchReveal]);
 
   const [remaining, setRemaining] = useState<TimeRemaining>(() =>
-    calculateRemaining(dates.countdownDateISO || dates.weddingDateISO),
+    calculateRemaining(countdownTarget),
   );
 
   useEffect(() => {
-    if (mode !== 'countdown') return;
-    const target = dates.countdownDateISO || dates.weddingDateISO;
-    setRemaining(calculateRemaining(target));
+    if (mode !== 'countdown' || !hasValidCountdown) return;
+    setRemaining(calculateRemaining(countdownTarget));
     const timer = window.setInterval(() => {
-      setRemaining(calculateRemaining(target));
+      setRemaining(calculateRemaining(countdownTarget));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [dates.countdownDateISO, dates.weddingDateISO, mode]);
+  }, [countdownTarget, hasValidCountdown, mode]);
 
   if (mode === 'countdown') {
+    if (!hasValidCountdown) return null;
     return (
       <section id="countdown" className="relative px-6 py-10 sm:py-14">
         <motion.div
@@ -125,6 +131,10 @@ export function SaveTheDateSection({
     );
   }
 
+  if (!parsedDate && !dates.heading.trim() && !dates.poeticCaption.trim()) {
+    return null;
+  }
+
   const allRevealed = revealed.month && revealed.day && revealed.year;
 
   return (
@@ -136,53 +146,61 @@ export function SaveTheDateSection({
         transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
         className="mx-auto max-w-2xl text-center"
       >
-        <p className="font-wedding-heading text-xs tracking-[0.32em] uppercase opacity-65">
-          {dates.kicker}
-        </p>
-        <h2
-          className={`font-wedding-script mt-2 ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
-          style={{ color: theme.primaryColor }}
-        >
-          {dates.heading}
-        </h2>
-        <p className="font-wedding-body mt-3 text-sm opacity-75 sm:text-base">
-          {dates.enableScratchReveal && !allRevealed
-            ? dates.scratchSubtitle
-            : ui.revealedSubtitle}
-        </p>
+        {dates.kicker && (
+          <p className="font-wedding-heading text-xs tracking-[0.32em] uppercase opacity-65">
+            {dates.kicker}
+          </p>
+        )}
+        {dates.heading && (
+          <h2
+            className={`font-wedding-script mt-2 ${language === 'ta' ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'}`}
+            style={{ color: theme.primaryColor }}
+          >
+            {dates.heading}
+          </h2>
+        )}
+        {parsedDate && (
+          <p className="font-wedding-body mt-3 text-sm opacity-75 sm:text-base">
+            {dates.enableScratchReveal && !allRevealed
+              ? dates.scratchSubtitle
+              : ui.revealedSubtitle}
+          </p>
+        )}
 
         {/* Three Interactive Scratch-to-Reveal Date Cards */}
-        <div className="mx-auto mt-9 grid max-w-md grid-cols-3 gap-3 sm:max-w-lg sm:gap-5">
-          <ScratchCard
-            label={ui.monthLabel}
-            value={parsedDate.month}
-            scratchPrompt={ui.scratchLabel}
-            foilColor={theme.secondaryColor}
-            accentColor={typography.textColor}
-            revealed={revealed.month}
-            onReveal={() => setRevealed((prev) => ({ ...prev, month: true }))}
-          />
-          <ScratchCard
-            label={ui.dayLabel}
-            value={parsedDate.day}
-            scratchPrompt={ui.scratchLabel}
-            foilColor={theme.secondaryColor}
-            accentColor={typography.textColor}
-            revealed={revealed.day}
-            onReveal={() => setRevealed((prev) => ({ ...prev, day: true }))}
-          />
-          <ScratchCard
-            label={ui.yearLabel}
-            value={parsedDate.year}
-            scratchPrompt={ui.scratchLabel}
-            foilColor={theme.secondaryColor}
-            accentColor={typography.textColor}
-            revealed={revealed.year}
-            onReveal={() => setRevealed((prev) => ({ ...prev, year: true }))}
-          />
-        </div>
+        {parsedDate && (
+          <div className="mx-auto mt-9 grid max-w-md grid-cols-3 gap-3 sm:max-w-lg sm:gap-5">
+            <ScratchCard
+              label={ui.monthLabel}
+              value={parsedDate.month}
+              scratchPrompt={ui.scratchLabel}
+              foilColor={theme.secondaryColor}
+              accentColor={typography.textColor}
+              revealed={revealed.month}
+              onReveal={() => setRevealed((prev) => ({ ...prev, month: true }))}
+            />
+            <ScratchCard
+              label={ui.dayLabel}
+              value={parsedDate.day}
+              scratchPrompt={ui.scratchLabel}
+              foilColor={theme.secondaryColor}
+              accentColor={typography.textColor}
+              revealed={revealed.day}
+              onReveal={() => setRevealed((prev) => ({ ...prev, day: true }))}
+            />
+            <ScratchCard
+              label={ui.yearLabel}
+              value={parsedDate.year}
+              scratchPrompt={ui.scratchLabel}
+              foilColor={theme.secondaryColor}
+              accentColor={typography.textColor}
+              revealed={revealed.year}
+              onReveal={() => setRevealed((prev) => ({ ...prev, year: true }))}
+            />
+          </div>
+        )}
 
-        {dates.enableScratchReveal && !allRevealed && (
+        {parsedDate && dates.enableScratchReveal && !allRevealed && (
           <button
             type="button"
             onClick={() => setRevealed({ month: true, day: true, year: true })}
@@ -193,9 +211,11 @@ export function SaveTheDateSection({
         )}
 
         {/* Poetic Quote & Location Stamp */}
-        <p className="font-wedding-body mx-auto mt-9 max-w-md text-base leading-relaxed italic opacity-85 sm:text-lg">
-          {dates.poeticCaption}
-        </p>
+        {dates.poeticCaption && (
+          <p className="font-wedding-body mx-auto mt-9 max-w-md text-base leading-relaxed italic opacity-85 sm:text-lg">
+            {dates.poeticCaption}
+          </p>
+        )}
         {dates.locationStamp && (
           <p className="font-wedding-heading mt-3 text-[11px] tracking-[0.26em] uppercase opacity-60">
             {dates.locationStamp}

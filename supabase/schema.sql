@@ -36,7 +36,7 @@ create table if not exists public.wedding_settings (
   published_translations_ta jsonb,
   section_visibility jsonb not null default '[]'::jsonb,
   has_unpublished_changes boolean not null default false,
-  published_version_number integer not null default 1,
+  published_version_number integer not null default 0,
   last_draft_saved_at timestamptz not null default now(),
   last_published_at timestamptz not null default now(),
   updated_by uuid references public.admin_users(id),
@@ -169,7 +169,7 @@ select
   published_version_number as version_number,
   last_published_at
 from public.wedding_settings
-where id = 'primary';
+where id = 'primary' and published_version_number > 0;
 
 grant select on public.public_wedding_site to anon, authenticated;
 

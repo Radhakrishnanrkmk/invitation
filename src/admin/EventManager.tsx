@@ -85,48 +85,29 @@ export function EventManager({ draft, onChange, onUploadFile }: EventManagerProp
   const addEvent = () => {
     const id = `event-${Date.now()}`;
     const num = hydrated.ceremonies.events.length + 1;
-    const newEn: WeddingEvent = {
+    const blankEvent: WeddingEvent = {
       id,
       kind: 'custom',
-      dayLabel: `DAY ${num}`,
-      title: 'Sangeet & Celebration',
-      overlayTitle: 'Sangeet',
-      dateDisplay: 'TUESDAY · 29 DECEMBER 2026',
-      dayOfWeek: 'Tue',
-      dayNumber: '29',
-      monthYear: 'December 2026',
-      timeRange: '7:00 PM Onwards',
-      timeHeadline: 'FROM 7:00 PM ONWARDS',
-      venueName: 'Grand Courtyard Pavilion',
-      venueAddress: 'Vellore',
-      description: 'An evening of music, laughter, and family celebration.',
-      imageUrl: '/src/assets/images/ceremony_reception_night_1797331649042.jpg',
-      mapUrl: 'https://maps.google.com/?q=Vellore',
-      atmosphere: 'starry_night',
+      dayLabel: '',
+      title: '',
+      overlayTitle: '',
+      dateDisplay: '',
+      dayOfWeek: '',
+      dayNumber: '',
+      monthYear: '',
+      timeRange: '',
+      timeHeadline: '',
+      venueName: '',
+      venueAddress: '',
+      description: '',
+      imageUrl: '',
+      mapUrl: '',
+      atmosphere: 'daylight',
       sortOrder: num - 1,
-      schedule: [
-        { id: `sch-${Date.now()}-1`, time: '7:00 PM', label: 'Arrival & Welcome' },
-        { id: `sch-${Date.now()}-2`, time: '8:00 PM', label: 'Music & Dinner' },
-      ],
+      schedule: [],
     };
-    const newTa: WeddingEvent = {
-      ...newEn,
-      dayLabel: `நாள் ${num}`,
-      title: 'இசை & கொண்டாட்டம்',
-      overlayTitle: 'கொண்டாட்டம்',
-      dateDisplay: 'செவ்வாய்க்கிழமை · 29 டிசம்பர் 2026',
-      dayOfWeek: 'செவ்வாய்',
-      monthYear: 'டிசம்பர் 2026',
-      timeRange: 'இரவு 7:00 மணி முதல்',
-      timeHeadline: 'இரவு 7:00 மணி முதல்',
-      venueName: 'மண்டபம்',
-      venueAddress: 'வேலூர்',
-      description: 'இசையும் மகிழ்ச்சியும் நிறைந்த குடும்பக் கொண்டாட்ட மாலை.',
-      schedule: [
-        { id: `sch-${Date.now()}-1`, time: 'இரவு 7:00', label: 'வரவேற்பு' },
-        { id: `sch-${Date.now()}-2`, time: 'இரவு 8:00', label: 'இசை & இரவு விருந்து' },
-      ],
-    };
+    const newEn: WeddingEvent = { ...blankEvent, schedule: [] };
+    const newTa: WeddingEvent = { ...blankEvent, schedule: [] };
     onChange({
       ...hydrated,
       ceremonies: {
@@ -468,8 +449,8 @@ export function EventManager({ draft, onChange, onUploadFile }: EventManagerProp
                           ...ev.schedule,
                           {
                             id: `sch-${Date.now()}`,
-                            time: editLang === 'en' ? '7:00 PM' : 'இரவு 7:00',
-                            label: editLang === 'en' ? 'New Program' : 'புதிய நிகழ்வு',
+                            time: '',
+                            label: '',
                           },
                         ],
                       })

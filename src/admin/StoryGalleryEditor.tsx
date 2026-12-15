@@ -92,21 +92,20 @@ export function StoryGalleryEditor({
   const addStoryEntry = () => {
     const id = `story-${Date.now()}`;
     const idx = hydrated.story.entries.length;
-    const imgUrl = media[0]?.url || '';
     const enItem: StoryEntry = {
       id,
-      title: 'New Chapter',
-      milestoneDate: `Chapter 0${idx + 1}`,
-      caption: 'Add a cherished memory from your journey together.',
-      imageUrl: imgUrl,
+      title: '',
+      milestoneDate: '',
+      caption: '',
+      imageUrl: '',
       sortOrder: idx,
     };
     const taItem: StoryEntry = {
       id,
-      title: 'புதிய அத்தியாயம்',
-      milestoneDate: `அத்தியாயம் 0${idx + 1}`,
-      caption: 'உங்கள் இனிய பயணத்தின் அழகிய நினைவை இங்கே சேர்க்கவும்.',
-      imageUrl: imgUrl,
+      title: '',
+      milestoneDate: '',
+      caption: '',
+      imageUrl: '',
       sortOrder: idx,
     };
     onChange({
@@ -157,14 +156,13 @@ export function StoryGalleryEditor({
     const url = await onUploadFile(file);
     const id = `gal-${Date.now()}`;
     const idx = hydrated.gallery.images.length;
-    const cleanName = file.name.replace(/\.[^.]+$/, '');
     onChange({
       ...hydrated,
       gallery: {
         ...hydrated.gallery,
         images: [
           ...hydrated.gallery.images,
-          { id, url, caption: cleanName, category: 'Wedding', sortOrder: idx },
+          { id, url, caption: '', category: '', sortOrder: idx },
         ],
       },
       translations: {
@@ -174,7 +172,7 @@ export function StoryGalleryEditor({
             ...ta.gallery,
             images: [
               ...ta.gallery.images,
-              { id, url, caption: cleanName, category: 'திருமணம்', sortOrder: idx },
+              { id, url, caption: '', category: '', sortOrder: idx },
             ],
           },
         },

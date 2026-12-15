@@ -36,6 +36,11 @@ export interface UiTranslations {
   prevPhotoAria: string;
   nextPhotoAria: string;
   andConnector: string;
+  defaultPageTitle: string;
+  emptyStateBadge: string;
+  emptyStateTitle: string;
+  emptyStateSubtitle: string;
+  emptyStateOpenAdmin: string;
   months: string[];
 }
 
@@ -76,6 +81,12 @@ export const UI_TRANSLATIONS: Record<Language, UiTranslations> = {
     prevPhotoAria: 'Previous photo',
     nextPhotoAria: 'Next photo',
     andConnector: '&',
+    defaultPageTitle: 'Wedding Invitation',
+    emptyStateBadge: 'Wedding Invitation',
+    emptyStateTitle: 'Invitation Details Coming Soon',
+    emptyStateSubtitle:
+      'No wedding details have been published yet. Sign in to the Admin Panel to add couple names, dates, ceremonies, and photos, then publish your invitation.',
+    emptyStateOpenAdmin: 'Open Admin Panel',
     months: [
       'January',
       'February',
@@ -127,6 +138,12 @@ export const UI_TRANSLATIONS: Record<Language, UiTranslations> = {
     prevPhotoAria: 'முந்தைய படம்',
     nextPhotoAria: 'அடுத்த படம்',
     andConnector: 'மற்றும்',
+    defaultPageTitle: 'திருமண அழைப்பிதழ்',
+    emptyStateBadge: 'திருமண அழைப்பிதழ்',
+    emptyStateTitle: 'அழைப்பிதழ் விவரங்கள் விரைவில் வெளியிடப்படும்',
+    emptyStateSubtitle:
+      'திருமண விவரங்கள் இன்னும் வெளியிடப்படவில்லை. நிர்வாகப் பக்கத்தில் மணமக்கள் பெயர், திருமணத் தேதி, நிகழ்வுகள் மற்றும் புகைப்படங்களைச் சேர்த்து வெளியிடவும்.',
+    emptyStateOpenAdmin: 'நிர்வாகப் பக்கத்தைத் திறக்கவும்',
     months: [
       'ஜனவரி',
       'பிப்ரவரி',
