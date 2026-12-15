@@ -101,7 +101,7 @@ export function AdminDashboard({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewViewport, setPreviewViewport] = useState<'mobile' | 'desktop'>('mobile');
-  const [previewLang, setPreviewLang] = useState<Language>('en');
+  const [previewLang, setPreviewLang] = useState<Language>('ta');
 
   const showToast = useCallback((message: string) => {
     setToast(message);

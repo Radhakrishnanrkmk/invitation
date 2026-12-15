@@ -80,10 +80,13 @@ export default function App() {
 
   if (loadingPublic || !publishedContent) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#E8D5EC] px-6 text-center">
+      <div
+        data-lang="ta"
+        className="flex min-h-screen flex-col items-center justify-center bg-[#E8D5EC] px-6 text-center"
+      >
         <div className="h-14 w-14 animate-pulse rounded-full border-2 border-white/70 bg-white/30" />
-        <p className="font-wedding-heading mt-4 text-xs tracking-[0.32em] text-purple-950/75 uppercase">
-          Preparing Invitation
+        <p className="font-wedding-heading mt-4 text-sm text-purple-950/80">
+          திருமண அழைப்பிதழ் தயாராகிறது
         </p>
       </div>
     );

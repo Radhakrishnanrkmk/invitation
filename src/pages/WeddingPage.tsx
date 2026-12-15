@@ -35,7 +35,7 @@ export function WeddingPage({
   isPreview = false,
   onNavigateAdmin,
 }: WeddingPageProps) {
-  const [internalLang, setInternalLang] = useState<Language>('en');
+  const [internalLang, setInternalLang] = useState<Language>('ta');
   const language = controlledLanguage ?? internalLang;
   const setLanguage = onLanguageChange ?? setInternalLang;
 
