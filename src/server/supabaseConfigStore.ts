@@ -310,7 +310,7 @@ export class SupabaseConfigManager {
       return {
         configured: true,
         source: 'env',
-        projectName: 'Vercel / Environment Project',
+        projectName: 'Render / Environment Project',
         projectUrl: env.projectUrl,
         maskedKey: maskPublishableKey(env.publishableKey),
         publishableKey: env.publishableKey,

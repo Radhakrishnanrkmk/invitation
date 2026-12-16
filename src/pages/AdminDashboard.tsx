@@ -150,6 +150,16 @@ export function AdminDashboard({
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (!hasLocalEdits) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasLocalEdits]);
+
   const handleDraftChange = (next: WeddingContent) => {
     setDraft(next);
     setHasLocalEdits(true);
@@ -247,8 +257,8 @@ export function AdminDashboard({
     }
   };
 
-  const handleSignOut = () => {
-    clearAdminSession();
+  const handleSignOut = async () => {
+    await clearAdminSession();
     onLogout();
   };
 
@@ -440,9 +450,18 @@ export function AdminDashboard({
           {error && (
             <div
               role="alert"
-              className="mb-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"
+              className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"
             >
-              {error}
+              <span>{error}</span>
+              {!cms && (
+                <button
+                  type="button"
+                  onClick={() => void loadState()}
+                  className="shrink-0 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-300 hover:bg-rose-100"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -466,6 +485,7 @@ export function AdminDashboard({
               currentEmail={adminEmail}
               onEmailUpdated={onAdminEmailChange}
               onNotify={showToast}
+              onLogout={() => void handleSignOut()}
             />
           ) : loading || !cms || !draft ? (
             <div className="space-y-4">

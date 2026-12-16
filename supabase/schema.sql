@@ -20,12 +20,74 @@ create or replace function public.is_authorized_admin()
 returns boolean
 language sql
 security definer
+set search_path = public
 stable
 as $$
   select exists (
     select 1 from public.admin_users where id = auth.uid()
   );
 $$;
+
+-- Public boolean check: returns true once any admin account exists (exposes zero PII)
+create or replace function public.has_admin_account()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (select 1 from public.admin_users);
+$$;
+
+grant execute on function public.has_admin_account() to anon, authenticated;
+
+-- Atomic one-time first-admin claim function (permanently locked after 1 admin exists)
+create or replace function public.claim_first_admin(
+  p_user_id uuid default auth.uid(),
+  p_email text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_count integer;
+  v_uid uuid;
+  v_email text;
+begin
+  perform pg_advisory_xact_lock(88421001);
+
+  select count(*) into v_count from public.admin_users;
+  if v_count > 0 then
+    raise exception 'Administrator account already exists. Public registration is permanently disabled.';
+  end if;
+
+  v_uid := coalesce(auth.uid(), p_user_id);
+  if v_uid is null then
+    raise exception 'Authenticated user ID is required to register the first administrator.';
+  end if;
+
+  select u.email into v_email
+  from auth.users u
+  where u.id = v_uid;
+
+  if v_email is null then
+    raise exception 'Account not found in Supabase Auth.';
+  end if;
+
+  if p_email is not null and lower(trim(p_email)) <> lower(trim(v_email)) then
+    raise exception 'Administrator email mismatch.';
+  end if;
+
+  insert into public.admin_users (id, email, role)
+  values (v_uid, lower(trim(v_email)), 'super_admin');
+
+  return true;
+end;
+$$;
+
+grant execute on function public.claim_first_admin(uuid, text) to anon, authenticated;
 
 -- 2. Master Wedding Settings (Draft & Published bilingual payloads + section visibility)
 create table if not exists public.wedding_settings (
@@ -210,21 +272,21 @@ create policy "Public read published gallery" on public.gallery_images for selec
 create policy "Public read published theme" on public.theme_settings for select using (status = 'published');
 create policy "Public read published animations" on public.animation_settings for select using (status = 'published');
 create policy "Public read published music" on public.music_settings for select using (status = 'published');
-create policy "Public read latest published version" on public.published_versions for select using (true);
 
 -- Admin full access policies
 create policy "Admins view own row" on public.admin_users for select using (auth.uid() = id);
-create policy "Admins manage wedding_settings" on public.wedding_settings for all using (public.is_authorized_admin());
-create policy "Admins manage couple_details" on public.couple_details for all using (public.is_authorized_admin());
-create policy "Admins manage website_sections" on public.website_sections for all using (public.is_authorized_admin());
-create policy "Admins manage wedding_events" on public.wedding_events for all using (public.is_authorized_admin());
-create policy "Admins manage couple_story" on public.couple_story for all using (public.is_authorized_admin());
-create policy "Admins manage gallery_images" on public.gallery_images for all using (public.is_authorized_admin());
-create policy "Admins manage theme_settings" on public.theme_settings for all using (public.is_authorized_admin());
-create policy "Admins manage animation_settings" on public.animation_settings for all using (public.is_authorized_admin());
-create policy "Admins manage music_settings" on public.music_settings for all using (public.is_authorized_admin());
-create policy "Admins manage published_versions" on public.published_versions for all using (public.is_authorized_admin());
-create policy "Admins manage connection audit" on public.supabase_connection_audit for all using (public.is_authorized_admin());
+create policy "Admins update own email" on public.admin_users for update using (auth.uid() = id) with check (auth.uid() = id);
+create policy "Admins manage wedding_settings" on public.wedding_settings for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage couple_details" on public.couple_details for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage website_sections" on public.website_sections for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage wedding_events" on public.wedding_events for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage couple_story" on public.couple_story for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage gallery_images" on public.gallery_images for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage theme_settings" on public.theme_settings for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage animation_settings" on public.animation_settings for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage music_settings" on public.music_settings for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage published_versions" on public.published_versions for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
+create policy "Admins manage connection audit" on public.supabase_connection_audit for all using (public.is_authorized_admin()) with check (public.is_authorized_admin());
 
 -- ============================================================================
 -- SUPABASE STORAGE BUCKET FOR WEDDING MEDIA

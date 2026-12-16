@@ -1,17 +1,19 @@
 import { useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { changeAdminCredentials, getAdminSession } from '../services/contentService.ts';
 
 interface AdminAccountSettingsProps {
   currentEmail: string;
   onEmailUpdated: (nextEmail: string) => void;
   onNotify: (message: string) => void;
+  onLogout: () => void;
 }
 
 export function AdminAccountSettings({
   currentEmail,
   onEmailUpdated,
   onNotify,
+  onLogout,
 }: AdminAccountSettingsProps) {
   const [newEmail, setNewEmail] = useState(currentEmail);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -33,7 +35,7 @@ export function AdminAccountSettings({
       return;
     }
 
-    if (provider !== 'supabase' && !currentPassword) {
+    if (!currentPassword) {
       setError('Enter your current password to confirm credential changes.');
       return;
     }
@@ -80,7 +82,7 @@ export function AdminAccountSettings({
           Admin Account &amp; Password
         </h1>
         <p className="mt-1 text-xs text-slate-500">
-          Update your administrator email address or change your password securely.
+          Update your permanent administrator email or password, or sign out securely.
         </p>
       </div>
 
@@ -93,7 +95,7 @@ export function AdminAccountSettings({
               <p className="text-xs text-slate-500">
                 Active sign-in provider:{' '}
                 <strong className="text-slate-700">
-                  {provider === 'supabase' ? 'Supabase Auth' : 'Built-in Admin Server'}
+                  {provider === 'supabase' ? 'Supabase Auth (Permanent)' : 'Built-in Admin Server'}
                 </strong>
               </p>
             </div>
@@ -133,26 +135,24 @@ export function AdminAccountSettings({
             />
           </div>
 
-          {provider !== 'supabase' && (
-            <div>
-              <label
-                htmlFor="acc-current-password"
-                className="block text-xs font-medium text-slate-700"
-              >
-                Current Password <span className="text-rose-500">*</span>
-              </label>
-              <input
-                id="acc-current-password"
-                type={showPasswords ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Enter current password"
-                className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-              />
-            </div>
-          )}
+          <div>
+            <label
+              htmlFor="acc-current-password"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Current Password <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="acc-current-password"
+              type={showPasswords ? 'text' : 'password'}
+              required
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Verify current password before changing credentials"
+              className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -195,7 +195,7 @@ export function AdminAccountSettings({
           <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
             <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              Passwords are always hashed server-side
+              Credentials update the permanent auth account
             </span>
             <button
               type="submit"
@@ -207,6 +207,26 @@ export function AdminAccountSettings({
             </button>
           </div>
         </form>
+      </section>
+
+      <section className="max-w-xl rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Active Administrator Session</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Signed in as <strong className="text-slate-700">{currentEmail}</strong>. Your session
+              persists across page reloads until you sign out.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Secure Logout
+          </button>
+        </div>
       </section>
     </div>
   );

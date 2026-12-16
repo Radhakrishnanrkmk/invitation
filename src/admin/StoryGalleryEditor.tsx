@@ -558,7 +558,9 @@ export function StoryGalleryEditor({
                     />
                     <div className="flex items-center justify-between gap-1 px-2 py-1">
                       <span className="truncate text-[10px] text-slate-600">{asset.name}</span>
-                      {asset.url.startsWith('/uploads/') && (
+                      {(asset.url.startsWith('/uploads/') ||
+                        asset.id.startsWith('uploads/') ||
+                        asset.url.includes('/wedding-media/')) && (
                         <button
                           type="button"
                           onClick={() => void onDeleteMedia(asset.id)}

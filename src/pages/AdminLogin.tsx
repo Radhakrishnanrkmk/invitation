@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
 import {
   fetchAdminAuthStatus,
   loginAdmin,
@@ -9,11 +18,18 @@ import {
 } from '../services/contentService.ts';
 
 interface AdminLoginProps {
+  sessionError?: string | null;
+  onRetrySession?: () => void;
   onAuthenticated: (email: string) => void;
   onBackToSite: () => void;
 }
 
-export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
+export function AdminLogin({
+  sessionError,
+  onRetrySession,
+  onAuthenticated,
+  onBackToSite,
+}: AdminLoginProps) {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,29 +39,33 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
   const [submitting, setSubmitting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetSent, setResetSent] = useState<string | null>(null);
+  const [setupSuccess, setSetupSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSupabaseHelp, setShowSupabaseHelp] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
 
-  useEffect(() => {
-    let mounted = true;
-    fetchAdminAuthStatus()
-      .then((res) => {
-        if (!mounted) return;
-        setStatus(res);
-        if (res.adminEmailHint) setEmail(res.adminEmailHint);
-      })
-      .catch(() => {
-        if (!mounted) return;
-        setError('Unable to reach the authentication service.');
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
+  const loadStatus = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchAdminAuthStatus();
+      setStatus(res);
+      if (res.adminEmailHint) {
+        setEmail((prev) => prev || res.adminEmailHint || '');
+      }
+      if (res.statusError) {
+        setError(res.statusError);
+      }
+    } catch {
+      setError('Unable to reach the authentication service.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
 
   const sanitizedEmailForSql = (email.trim().toLowerCase() || 'admin@example.com').replace(/'/g, "''");
   const adminGrantSql = `insert into public.admin_users (id, email, role)\nselect id, email, 'super_admin' from auth.users\nwhere email = '${sanitizedEmailForSql}'\non conflict (email) do nothing;`;
@@ -54,6 +74,7 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
     e.preventDefault();
     setError(null);
     setResetSent(null);
+    setSetupSuccess(null);
     setSubmitting(true);
     try {
       if (status?.needsSetup) {
@@ -64,7 +85,24 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
           throw new Error('Passwords do not match.');
         }
         const res = await setupInitialAdmin(email.trim(), password);
-        onAuthenticated(res.email);
+        if (res.requiresLogin) {
+          setStatus((prev) =>
+            prev
+              ? { ...prev, needsSetup: false, adminEmailHint: res.email }
+              : {
+                  needsSetup: false,
+                  configuredViaEnv: true,
+                  adminEmailHint: res.email,
+                  mode: 'supabase',
+                },
+          );
+          setEmail(res.email);
+          setPassword('');
+          setConfirmPassword('');
+          setSetupSuccess(res.message);
+        } else {
+          onAuthenticated(res.email);
+        }
       } else {
         const res = await loginAdmin(email.trim(), password);
         onAuthenticated(res.email);
@@ -127,11 +165,11 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
             </div>
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-                {status?.needsSetup ? 'Claim Admin Access' : 'Wedding CMS Admin'}
+                {status?.needsSetup ? 'One-Time Admin Setup' : 'Wedding CMS Admin'}
               </h1>
               <p className="text-xs text-slate-500">
                 {status?.needsSetup
-                  ? 'Set your administrator email and password to manage your invitation.'
+                  ? 'Create the single permanent administrator account. Registration closes automatically after setup.'
                   : status?.mode === 'supabase'
                     ? 'Sign in with your authorized Supabase admin account.'
                     : 'Sign in to edit draft content and publish live updates.'}
@@ -149,22 +187,68 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               {status?.mode === 'static_unconfigured' && !error && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900">
-                  <p className="font-semibold">Supabase environment variables required on Vercel</p>
+                  <p className="font-semibold">Supabase environment variables required for hosting</p>
                   <p className="mt-1 leading-relaxed text-amber-800">
                     Add <code className="font-semibold">VITE_SUPABASE_URL</code> and{' '}
                     <code className="font-semibold">VITE_SUPABASE_ANON_KEY</code> in{' '}
-                    <strong>Vercel → Settings → Environment Variables</strong> and redeploy to sign
-                    in with your Supabase admin account.
+                    <strong>Render → Environment Variables</strong> (or your hosting settings) and
+                    redeploy to sign in with your Supabase admin account.
                   </p>
+                </div>
+              )}
+
+              {status?.schemaMigrationNeeded && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900">
+                  <p className="font-semibold">Database permanent-auth migration recommended</p>
+                  <p className="mt-1 leading-relaxed text-amber-800">
+                    Run <code className="font-semibold">supabase/migration_permanent_auth.sql</code>{' '}
+                    in <strong>Supabase → SQL Editor</strong> to enable one-time admin checks and
+                    permanent RLS protection. Existing admin accounts can still sign in below.
+                  </p>
+                </div>
+              )}
+
+              {sessionError && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-amber-900"
+                >
+                  <span>{sessionError}</span>
+                  {onRetrySession && (
+                    <button
+                      type="button"
+                      onClick={onRetrySession}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white px-2 py-1 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 
               {error && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-rose-700"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-rose-700"
                 >
-                  {error}
+                  <span>{error}</span>
+                  {status?.statusError && (
+                    <button
+                      type="button"
+                      onClick={() => void loadStatus()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-300 hover:bg-rose-100"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {setupSuccess && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-emerald-800">
+                  {setupSuccess}
                 </div>
               )}
 
@@ -201,7 +285,7 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
                   >
                     Password
                   </label>
-                  {status?.mode === 'supabase' && (
+                  {status?.mode === 'supabase' && !status?.needsSetup && (
                     <button
                       type="button"
                       onClick={() => void handlePasswordReset()}
@@ -263,7 +347,7 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
                 {submitting
                   ? 'Verifying...'
                   : status?.needsSetup
-                    ? 'Create Admin Account & Enter CMS'
+                    ? 'Create Permanent Admin Account'
                     : 'Sign In to Dashboard'}
               </button>
 
@@ -276,23 +360,32 @@ export function AdminLogin({ onAuthenticated, onBackToSite }: AdminLoginProps) {
                   >
                     {showSupabaseHelp
                       ? 'Hide Supabase Admin Setup Guide'
-                      : 'Need help creating your Supabase admin user?'}
+                      : 'Need help setting up Supabase Auth & schema?'}
                   </button>
 
                   {showSupabaseHelp && (
                     <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] leading-relaxed text-slate-600">
                       <p className="font-semibold text-slate-900">
-                        Supabase Admin Account Checklist (Vercel)
+                        Supabase Admin Account Checklist (Render / Hosting)
                       </p>
                       <ol className="list-decimal space-y-1.5 pl-4">
                         <li>
-                          Open <strong>Supabase Dashboard → Authentication → Users</strong>, click{' '}
-                          <strong>Add user → Create new user</strong>, enter your email &amp;
-                          password, and enable <strong>Auto Confirm User</strong>.
+                          Run <code className="font-semibold">supabase/schema.sql</code> (new
+                          projects) or{' '}
+                          <code className="font-semibold">
+                            supabase/migration_permanent_auth.sql
+                          </code>{' '}
+                          (existing projects) in <strong>SQL Editor</strong>.
                         </li>
                         <li>
-                          Run <code className="font-semibold">supabase/schema.sql</code> in{' '}
-                          <strong>SQL Editor</strong>, then authorize your user as admin:
+                          In <strong>Authentication → URL Configuration</strong>, add your Render
+                          URL (e.g. <code className="font-semibold">https://your-app.onrender.com/admin</code>) to{' '}
+                          <strong>Redirect URLs</strong>.
+                        </li>
+                        <li>
+                          Or create a user directly in{' '}
+                          <strong>Authentication → Users → Add user</strong> (Auto Confirm ON) and
+                          authorize them with:
                         </li>
                       </ol>
                       <div className="relative rounded-lg bg-slate-900 p-2.5 text-[10px] text-slate-100">

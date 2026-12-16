@@ -126,7 +126,14 @@ function loadStore(): PersistedStore {
       }
     }
   } catch (err) {
-    console.error('Failed to read CMS store, initializing defaults:', err);
+    console.error('Failed to read CMS store, backing up before re-initializing:', err);
+    try {
+      if (fs.existsSync(STORE_PATH)) {
+        fs.copyFileSync(STORE_PATH, `${STORE_PATH}.corrupt-${Date.now()}.bak`);
+      }
+    } catch {
+      // Ignore backup error
+    }
   }
   const fresh = createInitialStore();
   saveStore(fresh);

@@ -854,16 +854,16 @@ export function SupabaseConfigPage({
         </section>
       )}
 
-      {/* 5. Security & Vercel Environment Deployment Reference */}
+      {/* 5. Security & Render Environment Deployment Reference */}
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex items-center gap-2.5 border-b border-slate-100 pb-4">
           <ShieldCheck className="h-4 w-4 text-slate-700" />
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Security &amp; Vercel Environment Guidance
+              Security &amp; Render / Production Hosting Guidance
             </h2>
             <p className="text-xs text-slate-500">
-              How runtime configuration, encrypted server storage, Row Level Security, and Vercel
+              How runtime configuration, encrypted server storage, Row Level Security, and hosting
               environment variables work together.
             </p>
           </div>
@@ -892,12 +892,12 @@ export function SupabaseConfigPage({
           </div>
 
           <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-4 text-xs text-slate-600 space-y-2">
-            <p className="font-semibold text-slate-900">Vercel Deployment Environment Variables</p>
+            <p className="font-semibold text-slate-900">Render / Hosting Environment Variables</p>
             <p>
-              Browser code cannot modify Vercel environment variables directly. For permanent
-              production deployments on Vercel, set these variables in{' '}
-              <strong>Vercel → Settings → Environment Variables</strong> and run{' '}
-              <code className="text-[11px]">supabase/schema.sql</code> in your Supabase SQL Editor:
+              Browser code cannot modify hosting environment variables directly. For permanent
+              production deployments on Render, set these variables in{' '}
+              <strong>Render → Environment Variables</strong> (or via <code>render.yaml</code>) and
+              run <code className="text-[11px]">supabase/schema.sql</code> in your Supabase SQL Editor:
             </p>
             <div className="font-admin-mono rounded-md bg-slate-900 px-3 py-2 text-[11px] text-slate-100">
               <div>VITE_SUPABASE_URL=https://your-project.supabase.co</div>
@@ -1050,7 +1050,7 @@ export function SupabaseConfigPage({
               Clear Active Runtime Configuration?
             </h3>
             <p className="mt-2 text-xs text-slate-600">
-              Clearing removes the saved runtime override and falls back to Vercel environment
+              Clearing removes the saved runtime override and falls back to hosting environment
               variables (if set) or the built-in CMS server. Your external Supabase database records
               will remain completely untouched, and you can restore this configuration afterward.
             </p>
