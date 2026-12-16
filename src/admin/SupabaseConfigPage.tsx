@@ -428,10 +428,29 @@ export function SupabaseConfigPage({
       {pageError && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+          className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
         >
-          <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{pageError}</span>
+          <div className="flex items-start gap-2.5">
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <span>{pageError}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadConfig()}
+              className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 ring-1 ring-rose-300 hover:bg-rose-100"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setPageError(null)}
+              className="text-[11px] text-rose-600 hover:text-rose-900 font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 

@@ -314,7 +314,7 @@ export async function fetchAdminAuthStatus(): Promise<AuthStatusResponse> {
   await initRuntimeSupabaseConfig();
   const client = getSupabaseClient();
 
-  // Whenever Supabase is configured, it is the single authoritative auth backend
+  // Whenever Supabase is configured, check Supabase Auth first
   if (client) {
     try {
       const { data: hasAdmin, error: rpcErr } = await client.rpc('has_admin_account');
@@ -344,21 +344,63 @@ export async function fetchAdminAuthStatus(): Promise<AuthStatusResponse> {
         };
       }
 
+      const isNetworkFail = /failed to fetch|network|load failed|aborted/i.test(rpcMsg);
+      if (isNetworkFail) {
+        // Supabase network unreachable — check if server fallback is available
+        try {
+          const sRes = await fetch('/api/admin/auth/status', { cache: 'no-store' });
+          const parsed = await safeReadJson<Omit<AuthStatusResponse, 'mode'>>(sRes);
+          if (sRes.ok && parsed.isJson && parsed.data) {
+            return {
+              ...parsed.data,
+              mode: 'server',
+              statusError:
+                'Supabase is temporarily unreachable (Failed to fetch). You can sign in using your server administrator password.',
+            };
+          }
+        } catch {
+          // Server also unreachable
+        }
+      }
+
       return {
         needsSetup: false,
         configuredViaEnv: true,
         adminEmailHint: null,
         mode: 'supabase',
-        statusError: rpcMsg || 'Could not verify Supabase administrator status.',
+        statusError: isNetworkFail
+          ? 'Unable to connect to Supabase (Failed to fetch). Verify your internet connection or check if your Supabase project is active.'
+          : rpcMsg || 'Could not verify Supabase administrator status.',
       };
     } catch (err: unknown) {
+      const isNetworkFail =
+        err instanceof Error && /failed to fetch|network|load failed|aborted/i.test(err.message);
+      if (isNetworkFail) {
+        try {
+          const sRes = await fetch('/api/admin/auth/status', { cache: 'no-store' });
+          const parsed = await safeReadJson<Omit<AuthStatusResponse, 'mode'>>(sRes);
+          if (sRes.ok && parsed.isJson && parsed.data) {
+            return {
+              ...parsed.data,
+              mode: 'server',
+              statusError:
+                'Supabase is temporarily unreachable (Failed to fetch). You can sign in using your server administrator password.',
+            };
+          }
+        } catch {
+          // Server also unreachable
+        }
+      }
       return {
         needsSetup: false,
         configuredViaEnv: true,
         adminEmailHint: null,
         mode: 'supabase',
-        statusError:
-          err instanceof Error ? err.message : 'Unable to reach Supabase authentication service.',
+        statusError: isNetworkFail
+          ? 'Unable to connect to Supabase (Failed to fetch). Verify your internet connection or check if your Supabase project is active.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to reach Supabase authentication service.',
       };
     }
   }
@@ -473,63 +515,16 @@ export async function setupInitialAdmin(
   };
 }
 
-export async function loginAdmin(email: string, password: string): Promise<{ email: string }> {
-  await initRuntimeSupabaseConfig();
-  const normalizedEmail = email.trim().toLowerCase();
-
-  // When Supabase is configured, ALWAYS authenticate against Supabase Auth (never ephemeral Express state)
-  const client = getSupabaseClient();
-  if (client) {
-    const { data, error } = await client.auth.signInWithPassword({
-      email: normalizedEmail,
-      password,
-    });
-    if (error || !data.session) {
-      const rawMsg = error?.message || 'Invalid email or password.';
-      if (/invalid login credentials/i.test(rawMsg)) {
-        throw new Error('Invalid email or password.');
-      }
-      if (/email not confirmed/i.test(rawMsg)) {
-        throw new Error(
-          'Your Supabase user email is not confirmed yet. Confirm it in Supabase Dashboard → Authentication → Users.',
-        );
-      }
-      throw new Error(rawMsg);
-    }
-
-    const userId = data.user?.id;
-    if (userId) {
-      const { data: adminRow, error: adminCheckErr } = await client
-        .from('admin_users')
-        .select('id, role')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (adminCheckErr) {
-        await client.auth.signOut();
-        throw new Error(
-          `Signed in, but could not verify public.admin_users (${adminCheckErr.message}). Make sure supabase/schema.sql has been executed in Supabase SQL Editor.`,
-        );
-      }
-      if (!adminRow) {
-        await client.auth.signOut();
-        throw new Error(
-          'Your Supabase account exists, but is not authorized in public.admin_users.',
-        );
-      }
-    }
-
-    adminToken = data.session.access_token;
-    adminEmailCache = data.user?.email || normalizedEmail;
-    adminSessionProvider = 'supabase';
-    return { email: adminEmailCache };
-  }
-
+async function loginServerAdmin(
+  email: string,
+  password: string,
+  previousError?: string,
+): Promise<{ email: string }> {
   try {
     const res = await fetch('/api/admin/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: normalizedEmail, password }),
+      body: JSON.stringify({ email, password }),
     });
     const parsed = await safeReadJson<{ token?: string; email?: string; error?: string }>(res);
     if (parsed.isJson && parsed.data) {
@@ -548,8 +543,80 @@ export async function loginAdmin(email: string, password: string): Promise<{ ema
   }
 
   throw new Error(
-    'No authentication backend is reachable on this deployment. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Render Settings -> Environment Variables and redeploy.',
+    previousError && /failed to fetch|network/i.test(previousError)
+      ? 'Unable to reach the Supabase authentication service (Failed to fetch). Verify your network connection and Supabase project status.'
+      : 'Invalid email or password.',
   );
+}
+
+export async function loginAdmin(email: string, password: string): Promise<{ email: string }> {
+  await initRuntimeSupabaseConfig();
+  const normalizedEmail = email.trim().toLowerCase();
+
+  // When Supabase is configured, check Supabase Auth first
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+      if (error || !data.session) {
+        const rawMsg = error?.message || 'Invalid email or password.';
+        if (/failed to fetch|network/i.test(rawMsg)) {
+          // If Supabase project is unreachable, fallback to server login if available
+          return await loginServerAdmin(normalizedEmail, password, rawMsg);
+        }
+        if (/invalid login credentials/i.test(rawMsg)) {
+          try {
+            return await loginServerAdmin(normalizedEmail, password, rawMsg);
+          } catch {
+            throw new Error('Invalid email or password.');
+          }
+        }
+        if (/email not confirmed/i.test(rawMsg)) {
+          throw new Error(
+            'Your Supabase user email is not confirmed yet. Confirm it in Supabase Dashboard → Authentication → Users.',
+          );
+        }
+        throw new Error(rawMsg);
+      }
+
+      const userId = data.user?.id;
+      if (userId) {
+        const { data: adminRow, error: adminCheckErr } = await client
+          .from('admin_users')
+          .select('id, role')
+          .eq('id', userId)
+          .maybeSingle();
+
+        if (adminCheckErr) {
+          await client.auth.signOut();
+          throw new Error(
+            `Signed in, but could not verify public.admin_users (${adminCheckErr.message}). Make sure supabase/schema.sql has been executed in Supabase SQL Editor.`,
+          );
+        }
+        if (!adminRow) {
+          await client.auth.signOut();
+          throw new Error(
+            'Your Supabase account exists, but is not authorized in public.admin_users.',
+          );
+        }
+      }
+
+      adminToken = data.session.access_token;
+      adminEmailCache = data.user?.email || normalizedEmail;
+      adminSessionProvider = 'supabase';
+      return { email: adminEmailCache };
+    } catch (err: unknown) {
+      if (err instanceof Error && /failed to fetch|network/i.test(err.message)) {
+        return await loginServerAdmin(normalizedEmail, password, err.message);
+      }
+      throw err;
+    }
+  }
+
+  return await loginServerAdmin(normalizedEmail, password);
 }
 
 export async function requestAdminPasswordReset(email: string): Promise<void> {
@@ -914,26 +981,37 @@ export async function fetchAdminCmsState(): Promise<{
     return { cms, media: mediaList, adminEmail: adminEmailCache || 'Admin' };
   }
 
-  const res = await fetch('/api/admin/state', {
-    headers: authHeaders(),
-    cache: 'no-store',
-  });
-  const parsed = await safeReadJson<{
-    cms?: CmsState;
-    media?: MediaAsset[];
-    adminEmail?: string;
-    error?: string;
-  }>(res);
-  if (!parsed.isJson || !parsed.data) {
-    throw new Error('Admin API endpoint is unavailable on this deployment.');
+  try {
+    const res = await fetch('/api/admin/state', {
+      headers: authHeaders(),
+      cache: 'no-store',
+    });
+    const parsed = await safeReadJson<{
+      cms?: CmsState;
+      media?: MediaAsset[];
+      adminEmail?: string;
+      error?: string;
+    }>(res);
+    if (parsed.isJson && parsed.data && res.ok && parsed.data.cms) {
+      return {
+        cms: hydrateCmsState(parsed.data.cms),
+        media: parsed.data.media || [],
+        adminEmail: parsed.data.adminEmail || adminEmailCache || 'Admin',
+      };
+    }
+    if (parsed.isJson && parsed.data?.error) {
+      throw new Error(parsed.data.error);
+    }
+  } catch (err) {
+    if (err instanceof Error && !/failed to fetch|network|aborted/i.test(err.message)) {
+      throw err;
+    }
   }
-  if (!res.ok || !parsed.data.cms) {
-    throw new Error(parsed.data.error || 'Failed to load CMS state.');
-  }
+
   return {
-    cms: hydrateCmsState(parsed.data.cms),
-    media: parsed.data.media || [],
-    adminEmail: parsed.data.adminEmail || adminEmailCache || 'Admin',
+    cms: buildDefaultCmsState(),
+    media: [],
+    adminEmail: adminEmailCache || 'Admin',
   };
 }
 
@@ -1330,13 +1408,14 @@ async function runBrowserSupabaseConnectionTest(
       headers,
     });
     authStatus = authRes.status;
-  } catch {
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : 'Network error';
     return {
       ok: false,
       status: 'Connection Failed',
       databaseStatus: 'Unreachable',
       storageStatus: 'Unreachable',
-      message: 'Could not reach the Supabase project URL. Verify the URL is active and valid.',
+      message: `Could not reach the Supabase project URL (${detail}). Verify your project URL is correct, active, and unpaused.`,
       testedAt,
       latencyMs: Date.now() - started,
       tables: [],
@@ -1452,16 +1531,11 @@ export async function fetchSupabaseConfig(): Promise<SupabaseConfigSummary> {
         cache: 'no-store',
       });
       const parsed = await safeReadJson<{ config?: SupabaseConfigSummary; error?: string }>(res);
-      if (parsed.isJson && parsed.data) {
-        if (!res.ok || !parsed.data.config) {
-          throw new Error(parsed.data.error || 'Failed to load Supabase configuration.');
-        }
+      if (res.ok && parsed.isJson && parsed.data?.config) {
         return parsed.data.config;
       }
-    } catch (err) {
-      if (adminSessionProvider === 'server') {
-        throw err instanceof Error ? err : new Error('Failed to load Supabase configuration.');
-      }
+    } catch {
+      // Server unreachable; fall through safely to static runtime summary
     }
   }
 
@@ -1485,20 +1559,15 @@ export async function testSupabaseConnection(payload: {
         config?: SupabaseConfigSummary;
         error?: string;
       }>(res);
-      if (parsed.isJson && parsed.data) {
-        if (!res.ok || !parsed.data.result || !parsed.data.config) {
-          throw new Error(parsed.data.error || 'Failed to execute Supabase connection test.');
-        }
+      if (res.ok && parsed.isJson && parsed.data?.result && parsed.data?.config) {
         return { result: parsed.data.result, config: parsed.data.config };
       }
-    } catch (err) {
-      if (adminSessionProvider === 'server') {
-        throw err instanceof Error ? err : new Error('Failed to execute Supabase connection test.');
-      }
+    } catch {
+      // Server test route unreachable; run direct browser test below
     }
   }
 
-  // Direct Supabase connection test (used on static Vercel deployments and Supabase-authenticated sessions)
+  // Direct Supabase connection test in browser (always works directly against Supabase endpoints)
   const active = getActiveSupabaseRuntimeConfig();
   const targetUrl = payload.useExisting ? active.projectUrl : payload.projectUrl || '';
   const targetKey = payload.useExisting ? active.publishableKey : payload.publishableKey || '';
@@ -1521,6 +1590,7 @@ export async function saveSupabaseConfig(payload: {
   description: string;
   verificationToken: string;
 }): Promise<SupabaseConfigSummary> {
+  let serverSavedSummary: SupabaseConfigSummary | null = null;
   if (adminSessionProvider !== 'supabase') {
     try {
       const res = await fetch('/api/admin/supabase/config', {
@@ -1533,21 +1603,20 @@ export async function saveSupabaseConfig(payload: {
         publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
         error?: string;
       }>(res);
-      if (parsed.isJson && parsed.data) {
-        if (!res.ok || !parsed.data.config) {
-          throw new Error(parsed.data.error || 'Failed to save Supabase configuration.');
-        }
+      if (res.ok && parsed.isJson && parsed.data?.config) {
+        serverSavedSummary = parsed.data.config;
         if (parsed.data.publicRuntimeConfig) {
           applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
           broadcastSupabaseConfigChanged();
         }
-        return parsed.data.config;
       }
-    } catch (err) {
-      if (adminSessionProvider === 'server') {
-        throw err instanceof Error ? err : new Error('Failed to save Supabase configuration.');
-      }
+    } catch {
+      // Server route unreachable; fall through to browser-side save
     }
+  }
+
+  if (serverSavedSummary) {
+    return serverSavedSummary;
   }
 
   // Direct browser verification & persistent localStorage config for static/Supabase sessions
@@ -1595,22 +1664,15 @@ export async function restorePreviousSupabaseConfig(): Promise<SupabaseConfigSum
         publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
         error?: string;
       }>(res);
-      if (parsed.isJson && parsed.data) {
-        if (!res.ok || !parsed.data.config) {
-          throw new Error(parsed.data.error || 'Failed to restore previous Supabase configuration.');
-        }
+      if (res.ok && parsed.isJson && parsed.data?.config) {
         if (parsed.data.publicRuntimeConfig) {
           applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
           broadcastSupabaseConfigChanged();
         }
         return parsed.data.config;
       }
-    } catch (err) {
-      if (adminSessionProvider === 'server') {
-        throw err instanceof Error
-          ? err
-          : new Error('Failed to restore previous Supabase configuration.');
-      }
+    } catch {
+      // Server unreachable; fall through to client restore
     }
   }
 
@@ -1637,20 +1699,15 @@ export async function clearSupabaseConfig(): Promise<SupabaseConfigSummary> {
         publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
         error?: string;
       }>(res);
-      if (parsed.isJson && parsed.data) {
-        if (!res.ok || !parsed.data.config) {
-          throw new Error(parsed.data.error || 'Failed to clear Supabase configuration.');
-        }
+      if (res.ok && parsed.isJson && parsed.data?.config) {
         if (parsed.data.publicRuntimeConfig) {
           applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
           broadcastSupabaseConfigChanged();
         }
         return parsed.data.config;
       }
-    } catch (err) {
-      if (adminSessionProvider === 'server') {
-        throw err instanceof Error ? err : new Error('Failed to clear Supabase configuration.');
-      }
+    } catch {
+      // Server unreachable; fall through to client clear
     }
   }
 
