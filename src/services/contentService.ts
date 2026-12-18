@@ -1,51 +1,83 @@
+import { signInWithPopup, signOut, onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import {
   createEmptyWeddingContent,
   hasWeddingContent,
   hydrateWeddingContent,
 } from '../data/defaultContent.ts';
-import type {
-  PublicSupabaseRuntimeConfig,
-  SupabaseConfigSummary,
-  SupabaseConnectionStatus,
-  SupabaseSubStatus,
-  SupabaseTestResult,
-  TableCheckResult,
-} from '../types/supabaseConfig.ts';
 import type { CmsState, MediaAsset, PublishedVersion, WeddingContent } from '../types/wedding.ts';
 import {
-  maskPublishableKey,
-  validateSupabasePublishableKey,
-  validateSupabaseUrl,
-} from '../utils/supabaseValidation.ts';
-import {
-  applyRuntimeSupabaseConfig,
-  getActiveSupabaseRuntimeConfig,
-  getSupabaseClient,
-  initRuntimeSupabaseConfig,
-} from './supabase.ts';
+  auth,
+  db,
+  FIREBASE_APP_CONFIG,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from './firebase.ts';
 
-// Strictly held in memory (never localStorage or sessionStorage)
+const SERVER_SESSION_KEY = 'velvet_seal_admin_session';
+const PUBLISH_CHANNEL = 'velvet-seal-wedding-publish';
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['smitsmit0012@gmail.com', 'madhan@gmail.com']);
+
 let adminToken: string | null = null;
 let adminEmailCache: string | null = null;
-let adminSessionProvider: 'server' | 'supabase' | null = null;
+let adminSessionProvider: 'server' | 'firebase' | null = null;
 
-// In-memory previous config for static-host rollback when Express server is not running
-let staticPreviousRuntimeConfig: PublicSupabaseRuntimeConfig | null = null;
-let staticLastTestedAt: string | null = null;
-let staticLastStatus: SupabaseConnectionStatus | null = null;
-let staticDatabaseStatus: SupabaseSubStatus = 'Not Configured';
-let staticStorageStatus: SupabaseSubStatus = 'Not Configured';
-let staticDescription = '';
+function toPlainFirestoreObject<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
-const PUBLISH_CHANNEL = 'velvet-seal-wedding-publish';
+function saveServerSession(token: string, email: string): void {
+  adminToken = token;
+  adminEmailCache = email;
+  adminSessionProvider = 'server';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SERVER_SESSION_KEY, JSON.stringify({ token, email, at: Date.now() }));
+    }
+  } catch {
+    // Ignore storage issues in restricted browsers
+  }
+}
 
-const REQUIRED_PUBLIC_TABLES = [
-  'public_wedding_site',
-  'wedding_events',
-  'couple_story',
-  'gallery_images',
-  'website_sections',
-] as const;
+function clearStoredServerSession(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SERVER_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function getStoredServerSession(): { token: string; email: string } | null {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(SERVER_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.token && typeof parsed.token === 'string' && parsed?.email) {
+        return { token: parsed.token, email: String(parsed.email) };
+      }
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return null;
+}
 
 interface SafeJsonResult<T> {
   isJson: boolean;
@@ -77,18 +109,6 @@ export function broadcastPublishEvent(versionNumber: number): void {
   }
 }
 
-export function broadcastSupabaseConfigChanged(): void {
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(PUBLISH_CHANNEL);
-      ch.postMessage({ type: 'SUPABASE_CONFIG_UPDATED', at: Date.now() });
-      ch.close();
-    }
-  } catch {
-    // BroadcastChannel unavailable in restricted contexts
-  }
-}
-
 export function subscribePublishEvents(onPublished: () => void): () => void {
   try {
     if (typeof BroadcastChannel === 'undefined') return () => {};
@@ -96,8 +116,6 @@ export function subscribePublishEvents(onPublished: () => void): () => void {
     ch.onmessage = (event) => {
       if (event.data?.type === 'PUBLISHED') {
         onPublished();
-      } else if (event.data?.type === 'SUPABASE_CONFIG_UPDATED') {
-        void initRuntimeSupabaseConfig(true).then(() => onPublished());
       }
     };
     return () => ch.close();
@@ -109,23 +127,64 @@ export function subscribePublishEvents(onPublished: () => void): () => void {
 export function getAdminSession(): {
   token: string | null;
   email: string | null;
-  provider: 'server' | 'supabase' | null;
+  provider: 'server' | 'firebase' | null;
 } {
   return { token: adminToken, email: adminEmailCache, provider: adminSessionProvider };
 }
 
 export async function clearAdminSession(): Promise<void> {
-  const client = getSupabaseClient();
   adminToken = null;
   adminEmailCache = null;
   adminSessionProvider = null;
-  if (client) {
+  clearStoredServerSession();
+  try {
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+  } catch {
+    // Ignore signOut errors while clearing local state
+  }
+}
+
+async function ensureFirebaseAdminAuthorization(user: User): Promise<string> {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email || !user.emailVerified) {
+    await signOut(auth).catch(() => undefined);
+    throw new Error('A verified Google email address is required to access the CMS.');
+  }
+
+  const adminPath = `admins/${user.uid}`;
+  let existsInAdmins = false;
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    existsInAdmins = adminSnap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, adminPath);
+  }
+
+  if (existsInAdmins) {
+    return email;
+  }
+
+  if (BOOTSTRAPPED_ADMIN_EMAILS.has(email)) {
     try {
-      await client.auth.signOut();
-    } catch {
-      // Ignore signOut network errors while clearing local session
+      await setDoc(doc(db, 'admins', user.uid), {
+        uid: user.uid,
+        email: email.slice(0, 120),
+        role: 'super_admin',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return email;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, adminPath);
     }
   }
+
+  await signOut(auth).catch(() => undefined);
+  throw new Error(
+    `Google account "${email}" is not authorized as an administrator for this wedding CMS.`,
+  );
 }
 
 export interface RestoreSessionResult {
@@ -135,80 +194,64 @@ export interface RestoreSessionResult {
 }
 
 export async function restoreAdminSession(): Promise<RestoreSessionResult> {
-  await initRuntimeSupabaseConfig();
-  const client = getSupabaseClient();
+  try {
+    await auth.authStateReady();
+    if (auth.currentUser) {
+      const email = await ensureFirebaseAdminAuthorization(auth.currentUser);
+      adminToken = await auth.currentUser.getIdToken();
+      adminEmailCache = email;
+      adminSessionProvider = 'firebase';
+      clearStoredServerSession();
+      return { authenticated: true, email };
+    }
+  } catch (err) {
+    adminToken = null;
+    adminEmailCache = null;
+    adminSessionProvider = null;
+    return {
+      authenticated: false,
+      email: null,
+      error: err instanceof Error ? err.message : 'Unable to verify Firebase administrator session.',
+    };
+  }
 
-  if (client) {
+  // Restore stored built-in server administrator session if available
+  const stored = getStoredServerSession();
+  if (stored) {
     try {
-      const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-      if (sessionErr) {
-        return {
-          authenticated: false,
-          email: null,
-          error: `Could not restore Supabase session: ${sessionErr.message}`,
-        };
+      const res = await fetch('/api/admin/state', {
+        headers: { Authorization: `Bearer ${stored.token}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        adminToken = stored.token;
+        adminEmailCache = stored.email;
+        adminSessionProvider = 'server';
+        return { authenticated: true, email: stored.email };
       }
-
-      const session = sessionData.session;
-      if (!session?.user) {
-        adminToken = null;
-        adminEmailCache = null;
-        adminSessionProvider = null;
-        return { authenticated: false, email: null };
-      }
-
-      const { data: adminRow, error: adminCheckErr } = await client
-        .from('admin_users')
-        .select('id, email, role')
-        .eq('id', session.user.id)
-        .maybeSingle();
-
-      if (adminCheckErr) {
-        // Transient DB error or missing schema — do NOT delete/sign out the session
-        return {
-          authenticated: false,
-          email: null,
-          error: `Session found, but failed to verify admin authorization: ${adminCheckErr.message}`,
-        };
-      }
-
-      if (!adminRow) {
-        await client.auth.signOut();
-        adminToken = null;
-        adminEmailCache = null;
-        adminSessionProvider = null;
-        return {
-          authenticated: false,
-          email: null,
-          error: 'This account is not authorized in public.admin_users.',
-        };
-      }
-
-      adminToken = session.access_token;
-      adminEmailCache = session.user.email || adminRow.email || null;
-      adminSessionProvider = 'supabase';
-      return { authenticated: true, email: adminEmailCache };
-    } catch (err: unknown) {
-      return {
-        authenticated: false,
-        email: null,
-        error: err instanceof Error ? err.message : 'Unable to restore session.',
-      };
+      clearStoredServerSession();
+    } catch {
+      adminToken = stored.token;
+      adminEmailCache = stored.email;
+      adminSessionProvider = 'server';
+      return { authenticated: true, email: stored.email };
     }
   }
 
-  return {
-    authenticated: Boolean(adminToken && adminEmailCache),
-    email: adminEmailCache,
-  };
+  if (adminToken && adminEmailCache && adminSessionProvider === 'server') {
+    return { authenticated: true, email: adminEmailCache };
+  }
+
+  adminToken = null;
+  adminEmailCache = null;
+  adminSessionProvider = null;
+  return { authenticated: false, email: null };
 }
 
 export function subscribeAdminAuthChanges(onAuthChange: (email: string | null) => void): () => void {
-  const client = getSupabaseClient();
-  if (!client) return () => {};
-  const { data } = client.auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_OUT' || !session?.user) {
-      if (adminSessionProvider === 'supabase') {
+  return onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      if (adminSessionProvider === 'firebase') {
         adminToken = null;
         adminEmailCache = null;
         adminSessionProvider = null;
@@ -217,19 +260,33 @@ export function subscribeAdminAuthChanges(onAuthChange: (email: string | null) =
       return;
     }
 
-    if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN' || event === 'USER_UPDATED') {
-      adminToken = session.access_token;
-      adminEmailCache = session.user.email || adminEmailCache;
-      adminSessionProvider = 'supabase';
-      onAuthChange(adminEmailCache);
-    }
+    void (async () => {
+      try {
+        const email = await ensureFirebaseAdminAuthorization(user);
+        adminToken = await user.getIdToken();
+        adminEmailCache = email;
+        adminSessionProvider = 'firebase';
+        clearStoredServerSession();
+        onAuthChange(email);
+      } catch {
+        if (adminSessionProvider === 'firebase') {
+          adminToken = null;
+          adminEmailCache = null;
+          adminSessionProvider = null;
+        }
+        onAuthChange(null);
+      }
+    })();
   });
-  return () => data.subscription.unsubscribe();
 }
 
-function authHeaders(extra: Record<string, string> = {}): HeadersInit {
+async function getBearerHeaders(extra: Record<string, string> = {}): Promise<HeadersInit> {
   const headers: Record<string, string> = { ...extra };
-  if (adminToken) {
+  if (adminSessionProvider === 'firebase' && auth.currentUser) {
+    const freshToken = await auth.currentUser.getIdToken();
+    adminToken = freshToken;
+    headers.Authorization = `Bearer ${freshToken}`;
+  } else if (adminToken) {
     headers.Authorization = `Bearer ${adminToken}`;
   }
   return headers;
@@ -243,27 +300,40 @@ export interface PublicContentResponse {
 }
 
 export async function fetchPublishedWeddingContent(): Promise<PublicContentResponse> {
-  await initRuntimeSupabaseConfig();
-  const client = getSupabaseClient();
-  if (client) {
-    try {
-      const { data, error } = await client
-        .from('public_wedding_site')
-        .select('content, version_number, last_published_at')
-        .maybeSingle();
-      if (!error && data?.content && Number(data.version_number ?? 0) > 0) {
-        const hydrated = hydrateWeddingContent(data.content as WeddingContent);
+  const publicPath = 'public_wedding_site/primary';
+  try {
+    const snap = await getDoc(doc(db, 'public_wedding_site', 'primary'));
+    if (snap.exists()) {
+      const data = snap.data() as {
+        isPublished?: boolean;
+        versionNumber?: number;
+        lastPublishedAt?: string;
+        content?: WeddingContent;
+      };
+      if (data.isPublished && Number(data.versionNumber ?? 0) > 0 && data.content) {
+        const hydrated = hydrateWeddingContent(data.content);
         if (hasWeddingContent(hydrated)) {
           return {
             content: hydrated,
-            versionNumber: Number(data.version_number ?? 1),
-            lastPublishedAt: String(data.last_published_at ?? ''),
+            versionNumber: Number(data.versionNumber ?? 1),
+            lastPublishedAt: String(data.lastPublishedAt ?? ''),
             isPublished: true,
           };
         }
       }
+      return {
+        content: null,
+        versionNumber: 0,
+        lastPublishedAt: '',
+        isPublished: false,
+      };
+    }
+  } catch (error) {
+    // Log structured Firestore error; fall through cleanly to server check or empty state
+    try {
+      handleFirestoreError(error, OperationType.GET, publicPath);
     } catch {
-      // Supabase tables may not be populated yet — fall through cleanly without demo content
+      // Fall through cleanly for public guests if Firestore is temporarily offline
     }
   }
 
@@ -282,15 +352,9 @@ export async function fetchPublishedWeddingContent(): Promise<PublicContentRespo
           };
         }
       }
-      return {
-        content: null,
-        versionNumber: 0,
-        lastPublishedAt: '',
-        isPublished: false,
-      };
     }
   } catch {
-    // Static deployment without Express API route — return clean unpublished state
+    // Express API unavailable
   }
 
   return {
@@ -305,336 +369,62 @@ export interface AuthStatusResponse {
   needsSetup: boolean;
   configuredViaEnv: boolean;
   adminEmailHint: string | null;
-  mode: 'supabase' | 'server' | 'static_unconfigured';
-  schemaMigrationNeeded?: boolean;
-  statusError?: string;
+  mode: 'firebase' | 'server';
+  projectId?: string;
+  databaseId?: string;
 }
 
 export async function fetchAdminAuthStatus(): Promise<AuthStatusResponse> {
-  await initRuntimeSupabaseConfig();
-  const client = getSupabaseClient();
-
-  // Whenever Supabase is configured, check Supabase Auth first
-  if (client) {
-    try {
-      const { data: hasAdmin, error: rpcErr } = await client.rpc('has_admin_account');
-      if (!rpcErr && typeof hasAdmin === 'boolean') {
-        return {
-          needsSetup: !hasAdmin,
-          configuredViaEnv: true,
-          adminEmailHint: null,
-          mode: 'supabase',
-          schemaMigrationNeeded: false,
-        };
-      }
-
-      const rpcMsg = rpcErr?.message || '';
-      const missingRpc =
-        rpcErr?.code === 'PGRST202' ||
-        rpcErr?.code === '42883' ||
-        /has_admin_account|could not find the function/i.test(rpcMsg);
-
-      if (missingRpc) {
-        return {
-          needsSetup: false,
-          configuredViaEnv: true,
-          adminEmailHint: null,
-          mode: 'supabase',
-          schemaMigrationNeeded: true,
-        };
-      }
-
-      const isNetworkFail = /failed to fetch|network|load failed|aborted/i.test(rpcMsg);
-      if (isNetworkFail) {
-        // Supabase network unreachable — check if server fallback is available
-        try {
-          const sRes = await fetch('/api/admin/auth/status', { cache: 'no-store' });
-          const parsed = await safeReadJson<Omit<AuthStatusResponse, 'mode'>>(sRes);
-          if (sRes.ok && parsed.isJson && parsed.data) {
-            return {
-              ...parsed.data,
-              mode: 'server',
-              statusError:
-                'Supabase is temporarily unreachable (Failed to fetch). You can sign in using your server administrator password.',
-            };
-          }
-        } catch {
-          // Server also unreachable
-        }
-      }
-
-      return {
-        needsSetup: false,
-        configuredViaEnv: true,
-        adminEmailHint: null,
-        mode: 'supabase',
-        statusError: isNetworkFail
-          ? 'Unable to connect to Supabase (Failed to fetch). Verify your internet connection or check if your Supabase project is active.'
-          : rpcMsg || 'Could not verify Supabase administrator status.',
-      };
-    } catch (err: unknown) {
-      const isNetworkFail =
-        err instanceof Error && /failed to fetch|network|load failed|aborted/i.test(err.message);
-      if (isNetworkFail) {
-        try {
-          const sRes = await fetch('/api/admin/auth/status', { cache: 'no-store' });
-          const parsed = await safeReadJson<Omit<AuthStatusResponse, 'mode'>>(sRes);
-          if (sRes.ok && parsed.isJson && parsed.data) {
-            return {
-              ...parsed.data,
-              mode: 'server',
-              statusError:
-                'Supabase is temporarily unreachable (Failed to fetch). You can sign in using your server administrator password.',
-            };
-          }
-        } catch {
-          // Server also unreachable
-        }
-      }
-      return {
-        needsSetup: false,
-        configuredViaEnv: true,
-        adminEmailHint: null,
-        mode: 'supabase',
-        statusError: isNetworkFail
-          ? 'Unable to connect to Supabase (Failed to fetch). Verify your internet connection or check if your Supabase project is active.'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to reach Supabase authentication service.',
-      };
-    }
-  }
-
-  try {
-    const res = await fetch('/api/admin/auth/status', { cache: 'no-store' });
-    const parsed = await safeReadJson<Omit<AuthStatusResponse, 'mode'>>(res);
-    if (res.ok && parsed.isJson && parsed.data) {
-      return { ...parsed.data, mode: 'server' };
-    }
-  } catch {
-    // Express server not available on static hosting
-  }
-
   return {
     needsSetup: false,
-    configuredViaEnv: false,
-    adminEmailHint: null,
-    mode: 'static_unconfigured',
+    configuredViaEnv: true,
+    adminEmailHint: 'smitsmit0012@gmail.com',
+    mode: 'firebase',
+    projectId: FIREBASE_APP_CONFIG.projectId,
+    databaseId: FIREBASE_APP_CONFIG.firestoreDatabaseId,
   };
 }
 
-export async function setupInitialAdmin(
-  email: string,
-  password: string,
-): Promise<{ email: string; requiresLogin: boolean; message: string }> {
-  await initRuntimeSupabaseConfig();
+export async function loginWithGoogle(): Promise<{ email: string }> {
+  let user: User;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    user = cred.user;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
+    if (/popup-closed-by-user/i.test(message)) {
+      throw new Error('Google Sign-In popup was closed before finishing.');
+    }
+    if (/popup-blocked/i.test(message)) {
+      throw new Error('Popup was blocked by your browser. Please allow popups and try again.');
+    }
+    throw new Error(message);
+  }
+
+  const email = await ensureFirebaseAdminAuthorization(user);
+  adminToken = await user.getIdToken();
+  adminEmailCache = email;
+  adminSessionProvider = 'firebase';
+  clearStoredServerSession();
+  return { email };
+}
+
+export async function loginAdmin(email: string, password: string): Promise<{ email: string }> {
   const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail || !normalizedEmail.includes('@')) {
-    throw new Error('Please enter a valid administrator email address.');
-  }
-  if (password.length < 6) {
-    throw new Error('Password must be at least 6 characters.');
-  }
-
-  const client = getSupabaseClient();
-  if (client) {
-    const { data: hasAdmin, error: checkErr } = await client.rpc('has_admin_account');
-    if (checkErr) {
-      throw new Error(
-        `Database setup function missing or unreachable (${checkErr.message}). Run supabase/migration_permanent_auth.sql in Supabase SQL Editor first.`,
-      );
-    }
-    if (hasAdmin === true) {
-      throw new Error(
-        'An administrator account already exists. Public registration is permanently disabled — please sign in.',
-      );
-    }
-
-    const { data, error: signUpErr } = await client.auth.signUp({
-      email: normalizedEmail,
-      password,
-      options: {
-        emailRedirectTo: `${window.location.origin}/admin`,
-      },
-    });
-    if (signUpErr || !data.user) {
-      throw new Error(signUpErr?.message || 'Could not create Supabase administrator account.');
-    }
-
-    // Supabase returns empty identities if the email already exists in auth.users
-    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-      throw new Error(
-        'An account with this email already exists in Supabase Auth. Please sign in with your password.',
-      );
-    }
-
-    const { error: claimErr } = await client.rpc('claim_first_admin', {
-      p_user_id: data.user.id,
-      p_email: normalizedEmail,
-    });
-    if (claimErr) {
-      throw new Error(claimErr.message || 'Could not authorize initial administrator.');
-    }
-
-    // Clear any temporary sign-up session and send the admin to the normal Login screen
-    await client.auth.signOut();
-    adminToken = null;
-    adminEmailCache = null;
-    adminSessionProvider = null;
-
-    return {
-      email: normalizedEmail,
-      requiresLogin: true,
-      message: data.session
-        ? 'Permanent administrator account created. Please sign in with your email and password.'
-        : 'Administrator account created. Confirm your email if required by Supabase Auth, then sign in.',
-    };
-  }
-
-  const res = await fetch('/api/admin/auth/setup', {
+  const res = await fetch('/api/admin/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: normalizedEmail, password }),
   });
   const parsed = await safeReadJson<{ token?: string; email?: string; error?: string }>(res);
   if (!parsed.isJson || !parsed.data) {
-    throw new Error(
-      'Backend API is unavailable on this static deployment. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Render / hosting Environment Variables to use Supabase Auth.',
-    );
+    throw new Error('Built-in server login API is unavailable.');
   }
   if (!res.ok || !parsed.data.token || !parsed.data.email) {
-    throw new Error(parsed.data.error || 'Could not create administrator account.');
+    throw new Error(parsed.data.error || 'Invalid email or password.');
   }
-  adminToken = null;
-  adminEmailCache = null;
-  adminSessionProvider = null;
-  return {
-    email: parsed.data.email,
-    requiresLogin: true,
-    message: 'Administrator account created. Please sign in with your email and password.',
-  };
-}
-
-async function loginServerAdmin(
-  email: string,
-  password: string,
-  previousError?: string,
-): Promise<{ email: string }> {
-  try {
-    const res = await fetch('/api/admin/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const parsed = await safeReadJson<{ token?: string; email?: string; error?: string }>(res);
-    if (parsed.isJson && parsed.data) {
-      if (res.ok && parsed.data.token && parsed.data.email) {
-        adminToken = parsed.data.token;
-        adminEmailCache = parsed.data.email;
-        adminSessionProvider = 'server';
-        return { email: parsed.data.email };
-      }
-      throw new Error(parsed.data.error || 'Invalid email or password.');
-    }
-  } catch (err) {
-    if (err instanceof Error && !/fetch|network/i.test(err.message)) {
-      throw err;
-    }
-  }
-
-  throw new Error(
-    previousError && /failed to fetch|network/i.test(previousError)
-      ? 'Unable to reach the Supabase authentication service (Failed to fetch). Verify your network connection and Supabase project status.'
-      : 'Invalid email or password.',
-  );
-}
-
-export async function loginAdmin(email: string, password: string): Promise<{ email: string }> {
-  await initRuntimeSupabaseConfig();
-  const normalizedEmail = email.trim().toLowerCase();
-
-  // When Supabase is configured, check Supabase Auth first
-  const client = getSupabaseClient();
-  if (client) {
-    try {
-      const { data, error } = await client.auth.signInWithPassword({
-        email: normalizedEmail,
-        password,
-      });
-      if (error || !data.session) {
-        const rawMsg = error?.message || 'Invalid email or password.';
-        if (/failed to fetch|network/i.test(rawMsg)) {
-          // If Supabase project is unreachable, fallback to server login if available
-          return await loginServerAdmin(normalizedEmail, password, rawMsg);
-        }
-        if (/invalid login credentials/i.test(rawMsg)) {
-          try {
-            return await loginServerAdmin(normalizedEmail, password, rawMsg);
-          } catch {
-            throw new Error('Invalid email or password.');
-          }
-        }
-        if (/email not confirmed/i.test(rawMsg)) {
-          throw new Error(
-            'Your Supabase user email is not confirmed yet. Confirm it in Supabase Dashboard → Authentication → Users.',
-          );
-        }
-        throw new Error(rawMsg);
-      }
-
-      const userId = data.user?.id;
-      if (userId) {
-        const { data: adminRow, error: adminCheckErr } = await client
-          .from('admin_users')
-          .select('id, role')
-          .eq('id', userId)
-          .maybeSingle();
-
-        if (adminCheckErr) {
-          await client.auth.signOut();
-          throw new Error(
-            `Signed in, but could not verify public.admin_users (${adminCheckErr.message}). Make sure supabase/schema.sql has been executed in Supabase SQL Editor.`,
-          );
-        }
-        if (!adminRow) {
-          await client.auth.signOut();
-          throw new Error(
-            'Your Supabase account exists, but is not authorized in public.admin_users.',
-          );
-        }
-      }
-
-      adminToken = data.session.access_token;
-      adminEmailCache = data.user?.email || normalizedEmail;
-      adminSessionProvider = 'supabase';
-      return { email: adminEmailCache };
-    } catch (err: unknown) {
-      if (err instanceof Error && /failed to fetch|network/i.test(err.message)) {
-        return await loginServerAdmin(normalizedEmail, password, err.message);
-      }
-      throw err;
-    }
-  }
-
-  return await loginServerAdmin(normalizedEmail, password);
-}
-
-export async function requestAdminPasswordReset(email: string): Promise<void> {
-  await initRuntimeSupabaseConfig();
-  const client = getSupabaseClient();
-  if (!client) {
-    throw new Error('Password reset emails are only available when connected to Supabase Auth.');
-  }
-  const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail || !normalizedEmail.includes('@')) {
-    throw new Error('Enter your administrator email address first.');
-  }
-  const { error } = await client.auth.resetPasswordForEmail(normalizedEmail, {
-    redirectTo: `${window.location.origin}/admin`,
-  });
-  if (error) {
-    throw new Error(error.message);
-  }
+  saveServerSession(parsed.data.token, parsed.data.email);
+  return { email: parsed.data.email };
 }
 
 export async function changeAdminCredentials(payload: {
@@ -642,62 +432,16 @@ export async function changeAdminCredentials(payload: {
   newEmail: string;
   newPassword?: string;
 }): Promise<{ email: string; message?: string }> {
-  const normalizedEmail = payload.newEmail.trim().toLowerCase();
-  const client = getSupabaseClient();
-
-  if (adminSessionProvider === 'supabase' && client) {
-    const currentEmail = (adminEmailCache || '').trim().toLowerCase();
-    if (!currentEmail) {
-      throw new Error('Active administrator session not found. Please sign in again.');
-    }
-    if (!payload.currentPassword) {
-      throw new Error('Enter your current password to confirm credential changes.');
-    }
-
-    // Re-authenticate with current password against Supabase Auth before updating credentials
-    const { error: verifyErr } = await client.auth.signInWithPassword({
-      email: currentEmail,
-      password: payload.currentPassword,
-    });
-    if (verifyErr) {
-      throw new Error('Current password is incorrect.');
-    }
-
-    const updatePayload: { email?: string; password?: string } = {};
-    if (normalizedEmail && normalizedEmail !== currentEmail) {
-      updatePayload.email = normalizedEmail;
-    }
-    if (payload.newPassword) {
-      updatePayload.password = payload.newPassword;
-    }
-    const { data, error } = await client.auth.updateUser(updatePayload);
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    const updatedEmail = data.user?.email || currentEmail;
-    if (data.user?.id && updatePayload.email) {
-      await client
-        .from('admin_users')
-        .update({ email: normalizedEmail, updated_at: new Date().toISOString() })
-        .eq('id', data.user.id);
-    }
-    const { data: latestSession } = await client.auth.getSession();
-    if (latestSession.session?.access_token) {
-      adminToken = latestSession.session.access_token;
-    }
-    adminEmailCache = updatedEmail;
-    return {
-      email: updatedEmail,
-      message: updatePayload.email
-        ? 'Credentials updated in Supabase Auth. Confirm your new email address if confirmation is enabled.'
-        : 'Password updated permanently on your Supabase Auth account.',
-    };
+  if (adminSessionProvider === 'firebase') {
+    throw new Error(
+      'You are signed in via Firebase Google Authentication. Manage your password and security settings in your Google Account.',
+    );
   }
 
+  const normalizedEmail = payload.newEmail.trim().toLowerCase();
   const res = await fetch('/api/admin/auth/change-credentials', {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getBearerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       currentPassword: payload.currentPassword,
       newEmail: normalizedEmail,
@@ -711,8 +455,7 @@ export async function changeAdminCredentials(payload: {
   if (!res.ok || !parsed.data.token || !parsed.data.email) {
     throw new Error(parsed.data.error || 'Failed to update administrator credentials.');
   }
-  adminToken = parsed.data.token;
-  adminEmailCache = parsed.data.email;
+  saveServerSession(parsed.data.token, parsed.data.email);
   return { email: parsed.data.email, message: 'Administrator email and password updated.' };
 }
 
@@ -740,187 +483,31 @@ function buildDefaultCmsState(): CmsState {
   };
 }
 
-async function listSupabaseMedia(client: NonNullable<ReturnType<typeof getSupabaseClient>>): Promise<MediaAsset[]> {
+async function listFirestoreMediaAssets(): Promise<MediaAsset[]> {
+  const path = 'media_assets';
   try {
-    const { data, error } = await client.storage.from('wedding-media').list('uploads', {
-      limit: 200,
-      sortBy: { column: 'created_at', order: 'desc' },
+    const q = query(collection(db, 'media_assets'), limit(100));
+    const snapshot = await getDocs(q);
+    const items = snapshot.docs.map((docSnap) => {
+      const data = docSnap.data() as {
+        name?: string;
+        url?: string;
+        mimeType?: string;
+        size?: number;
+        uploadedAt?: string;
+      };
+      return {
+        id: docSnap.id,
+        name: String(data.name || 'media-file'),
+        url: String(data.url || ''),
+        mimeType: String(data.mimeType || 'image/jpeg'),
+        size: Number(data.size ?? 0),
+        uploadedAt: String(data.uploadedAt || ''),
+      };
     });
-    if (error || !data) return [];
-    return data
-      .filter((item) => item.name && item.name !== '.emptyFolderPlaceholder')
-      .map((item) => {
-        const objectPath = `uploads/${item.name}`;
-        const { data: pub } = client.storage.from('wedding-media').getPublicUrl(objectPath);
-        const meta = (item.metadata ?? {}) as { mimetype?: string; size?: number };
-        const ext = item.name.split('.').pop()?.toLowerCase() || '';
-        const fallbackMime =
-          ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'm4a'
-            ? `audio/${ext}`
-            : `image/${ext || 'jpeg'}`;
-        return {
-          id: objectPath,
-          name: item.name,
-          url: pub.publicUrl,
-          mimeType: meta.mimetype || fallbackMime,
-          size: Number(meta.size ?? 0),
-          uploadedAt: item.created_at || new Date().toISOString(),
-        };
-      });
-  } catch {
-    return [];
-  }
-}
-
-async function syncNormalizedSupabaseTables(
-  client: NonNullable<ReturnType<typeof getSupabaseClient>>,
-  status: 'draft' | 'published',
-  payload: WeddingContent,
-): Promise<void> {
-  const now = new Date().toISOString();
-  const ta = payload.translations?.ta;
-
-  // 1. Couple details (EN & TA rows)
-  const coupleRows = [
-    {
-      id: `${status}_en`,
-      status,
-      lang: 'en',
-      bride_name: payload.couple.brideName ?? '',
-      groom_name: payload.couple.groomName ?? '',
-      bride_parents: payload.couple.brideParents ?? '',
-      groom_parents: payload.couple.groomParents ?? '',
-      couple_initials: payload.couple.coupleInitials ?? '',
-      invitation_heading: payload.couple.welcomeHeading ?? '',
-      couple_description: payload.couple.coupleDescription ?? '',
-      closing_message: payload.couple.closingMessage ?? '',
-      updated_at: now,
-    },
-    {
-      id: `${status}_ta`,
-      status,
-      lang: 'ta',
-      bride_name: ta?.couple.brideName ?? '',
-      groom_name: ta?.couple.groomName ?? '',
-      bride_parents: ta?.couple.brideParents ?? '',
-      groom_parents: ta?.couple.groomParents ?? '',
-      couple_initials: ta?.couple.coupleInitials ?? '',
-      invitation_heading: ta?.couple.welcomeHeading ?? '',
-      couple_description: ta?.couple.coupleDescription ?? '',
-      closing_message: ta?.couple.closingMessage ?? '',
-      updated_at: now,
-    },
-  ];
-  const { error: coupleErr } = await client.from('couple_details').upsert(coupleRows);
-  if (coupleErr) throw new Error(`Failed saving couple details: ${coupleErr.message}`);
-
-  // 2. Website sections & ordering
-  const visItems = payload.sectionVisibility ?? [];
-  if (visItems.length > 0) {
-    const sectionRows = visItems.map((item) => ({
-      id: `${status}:${item.id}`,
-      status,
-      label: item.label,
-      kind: item.kind,
-      enabled: item.enabled,
-      sort_order: item.sortOrder,
-      updated_at: now,
-    }));
-    const { error: secErr } = await client.from('website_sections').upsert(sectionRows);
-    if (secErr) throw new Error(`Failed saving section visibility: ${secErr.message}`);
-  }
-
-  // 3. Theme, typography, animation, and music settings
-  const { error: themeErr } = await client.from('theme_settings').upsert({
-    id: status,
-    status,
-    background_color: payload.theme.backgroundColor,
-    primary_color: payload.theme.primaryColor,
-    secondary_color: payload.theme.secondaryColor,
-    accent_color: payload.theme.accentColor,
-    typography: payload.typography,
-    button_style: payload.theme.buttonStyle,
-    updated_at: now,
-  });
-  if (themeErr) throw new Error(`Failed saving theme settings: ${themeErr.message}`);
-
-  const { error: animErr } = await client.from('animation_settings').upsert({
-    id: status,
-    status,
-    enable_opening_envelope: payload.animations.enableOpeningEnvelope,
-    enable_butterflies: payload.animations.enableButterflies,
-    enable_falling_petals: payload.animations.enableFallingPetals,
-    enable_three_effects: payload.animations.enableThreeEffects,
-    enable_parallax: payload.animations.enableParallax,
-    intensity: payload.animations.intensity,
-    updated_at: now,
-  });
-  if (animErr) throw new Error(`Failed saving animation settings: ${animErr.message}`);
-
-  const { error: musicErr } = await client.from('music_settings').upsert({
-    id: status,
-    status,
-    enabled: payload.music.enabled,
-    preset: payload.music.preset,
-    custom_audio_url: payload.music.customAudioUrl ?? '',
-    track_label: payload.music.trackLabel ?? '',
-    volume: payload.music.volume,
-    updated_at: now,
-  });
-  if (musicErr) throw new Error(`Failed saving music settings: ${musicErr.message}`);
-
-  // 4. Replace rows strictly for this status ('draft' OR 'published', never touching the other)
-  const { error: delEvErr } = await client.from('wedding_events').delete().eq('status', status);
-  if (delEvErr) throw new Error(`Failed syncing wedding events: ${delEvErr.message}`);
-  if (payload.ceremonies.events.length > 0) {
-    const evRows = payload.ceremonies.events.map((ev, idx) => ({
-      status,
-      day_label: ev.dayLabel ?? '',
-      title: ev.title ?? '',
-      event_date: ev.dateDisplay ?? '',
-      event_time: ev.timeRange ?? '',
-      venue_name: ev.venueName ?? '',
-      venue_address: ev.venueAddress ?? '',
-      description: ev.description ?? '',
-      image_url: ev.imageUrl ?? '',
-      map_url: ev.mapUrl ?? '',
-      atmosphere: ev.atmosphere || 'daylight',
-      schedule: ev.schedule ?? [],
-      sort_order: typeof ev.sortOrder === 'number' ? ev.sortOrder : idx,
-      updated_at: now,
-    }));
-    const { error: insEvErr } = await client.from('wedding_events').insert(evRows);
-    if (insEvErr) throw new Error(`Failed saving wedding events: ${insEvErr.message}`);
-  }
-
-  const { error: delStoryErr } = await client.from('couple_story').delete().eq('status', status);
-  if (delStoryErr) throw new Error(`Failed syncing story entries: ${delStoryErr.message}`);
-  if (payload.story.entries.length > 0) {
-    const storyRows = payload.story.entries.map((entry, idx) => ({
-      status,
-      title: entry.title ?? '',
-      milestone_date: entry.milestoneDate ?? '',
-      caption: entry.caption ?? '',
-      image_url: entry.imageUrl ?? '',
-      sort_order: typeof entry.sortOrder === 'number' ? entry.sortOrder : idx,
-      updated_at: now,
-    }));
-    const { error: insStoryErr } = await client.from('couple_story').insert(storyRows);
-    if (insStoryErr) throw new Error(`Failed saving couple story: ${insStoryErr.message}`);
-  }
-
-  const { error: delGalErr } = await client.from('gallery_images').delete().eq('status', status);
-  if (delGalErr) throw new Error(`Failed syncing gallery images: ${delGalErr.message}`);
-  if (payload.gallery.images.length > 0) {
-    const galRows = payload.gallery.images.map((img, idx) => ({
-      status,
-      image_url: img.url ?? '',
-      caption: img.caption ?? '',
-      category: img.category ?? '',
-      sort_order: typeof img.sortOrder === 'number' ? img.sortOrder : idx,
-    }));
-    const { error: insGalErr } = await client.from('gallery_images').insert(galRows);
-    if (insGalErr) throw new Error(`Failed saving gallery images: ${insGalErr.message}`);
+    return items.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
@@ -929,83 +516,103 @@ export async function fetchAdminCmsState(): Promise<{
   media: MediaAsset[];
   adminEmail: string;
 }> {
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const { data, error } = await client
-      .from('wedding_settings')
-      .select('*')
-      .eq('id', 'primary')
-      .maybeSingle();
-    if (error) {
-      throw new Error(
-        `Supabase database error: ${error.message}. Ensure supabase/schema.sql has been executed and your user exists in public.admin_users.`,
-      );
-    }
-    const [{ data: versionsData, error: verErr }, mediaList] = await Promise.all([
-      client
-        .from('published_versions')
-        .select('*')
-        .order('version_number', { ascending: false })
-        .limit(20),
-      listSupabaseMedia(client),
-    ]);
-    if (verErr) {
-      throw new Error(`Could not load version history from Supabase: ${verErr.message}`);
+  if (adminSessionProvider === 'firebase' && auth.currentUser) {
+    const cmsPath = 'wedding_cms/primary';
+    let cmsSnap;
+    try {
+      cmsSnap = await getDoc(doc(db, 'wedding_cms', 'primary'));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, cmsPath);
     }
 
-    if (!data) {
+    let versions: PublishedVersion[] = [];
+    if (cmsSnap.exists()) {
+      const versionsPath = 'wedding_cms/primary/versions';
+      try {
+        const vQuery = query(
+          collection(db, 'wedding_cms', 'primary', 'versions'),
+          orderBy('versionNumber', 'desc'),
+          limit(20),
+        );
+        const vSnaps = await getDocs(vQuery);
+        versions = vSnaps.docs.map((vDoc) => {
+          const vData = vDoc.data() as {
+            versionNumber?: number;
+            publishedAt?: string;
+            publishedBy?: string;
+            note?: string;
+            content?: WeddingContent;
+          };
+          return {
+            id: vDoc.id,
+            versionNumber: Number(vData.versionNumber ?? 0),
+            publishedAt: String(vData.publishedAt ?? ''),
+            publishedBy: String(vData.publishedBy ?? 'Admin'),
+            note: String(vData.note ?? ''),
+            content: hydrateWeddingContent(vData.content),
+          };
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, versionsPath);
+      }
+    }
+
+    const mediaList = await listFirestoreMediaAssets();
+
+    if (!cmsSnap.exists()) {
       return {
         cms: buildDefaultCmsState(),
         media: mediaList,
-        adminEmail: adminEmailCache || 'Admin',
+        adminEmail: adminEmailCache || auth.currentUser.email || 'Admin',
       };
     }
 
-    const pubVersion = Number(data.published_version_number ?? 0);
-    const cms: CmsState = hydrateCmsState({
-      draft: data.draft_payload as WeddingContent,
-      published: data.published_payload as WeddingContent,
-      hasUnpublishedChanges: Boolean(data.has_unpublished_changes),
-      lastDraftSavedAt: data.last_draft_saved_at ? String(data.last_draft_saved_at) : '',
-      lastPublishedAt: pubVersion > 0 && data.last_published_at ? String(data.last_published_at) : '',
-      publishedVersionNumber: pubVersion,
-      versions: (versionsData || []).map((v) => ({
-        id: String(v.id),
-        versionNumber: Number(v.version_number),
-        publishedAt: String(v.published_at),
-        publishedBy: String(v.published_by),
-        note: String(v.note ?? ''),
-        content: v.content as WeddingContent,
-      })),
+    const data = cmsSnap.data() as {
+      draft?: WeddingContent;
+      published?: WeddingContent;
+      hasUnpublishedChanges?: boolean;
+      lastDraftSavedAt?: string;
+      lastPublishedAt?: string;
+      publishedVersionNumber?: number;
+    };
+
+    const cms = hydrateCmsState({
+      draft: data.draft || createEmptyWeddingContent(),
+      published: data.published || createEmptyWeddingContent(),
+      hasUnpublishedChanges: Boolean(data.hasUnpublishedChanges),
+      lastDraftSavedAt: String(data.lastDraftSavedAt || ''),
+      lastPublishedAt:
+        Number(data.publishedVersionNumber ?? 0) > 0 ? String(data.lastPublishedAt || '') : '',
+      publishedVersionNumber: Number(data.publishedVersionNumber ?? 0),
+      versions,
     });
-    return { cms, media: mediaList, adminEmail: adminEmailCache || 'Admin' };
+
+    return {
+      cms,
+      media: mediaList,
+      adminEmail: adminEmailCache || auth.currentUser.email || 'Admin',
+    };
   }
 
-  try {
-    const res = await fetch('/api/admin/state', {
-      headers: authHeaders(),
-      cache: 'no-store',
-    });
-    const parsed = await safeReadJson<{
-      cms?: CmsState;
-      media?: MediaAsset[];
-      adminEmail?: string;
-      error?: string;
-    }>(res);
-    if (parsed.isJson && parsed.data && res.ok && parsed.data.cms) {
-      return {
-        cms: hydrateCmsState(parsed.data.cms),
-        media: parsed.data.media || [],
-        adminEmail: parsed.data.adminEmail || adminEmailCache || 'Admin',
-      };
-    }
-    if (parsed.isJson && parsed.data?.error) {
-      throw new Error(parsed.data.error);
-    }
-  } catch (err) {
-    if (err instanceof Error && !/failed to fetch|network|aborted/i.test(err.message)) {
-      throw err;
-    }
+  const res = await fetch('/api/admin/state', {
+    headers: await getBearerHeaders(),
+    cache: 'no-store',
+  });
+  const parsed = await safeReadJson<{
+    cms?: CmsState;
+    media?: MediaAsset[];
+    adminEmail?: string;
+    error?: string;
+  }>(res);
+  if (parsed.isJson && parsed.data && res.ok && parsed.data.cms) {
+    return {
+      cms: hydrateCmsState(parsed.data.cms),
+      media: parsed.data.media || [],
+      adminEmail: parsed.data.adminEmail || adminEmailCache || 'Admin',
+    };
+  }
+  if (parsed.isJson && parsed.data?.error) {
+    throw new Error(parsed.data.error);
   }
 
   return {
@@ -1016,56 +623,58 @@ export async function fetchAdminCmsState(): Promise<{
 }
 
 export async function saveDraftContent(draft: WeddingContent): Promise<CmsState> {
-  const hydratedDraft = hydrateWeddingContent(draft);
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const { data: userData } = await client.auth.getUser();
-    if (!userData.user) {
-      throw new Error('Your Supabase session has expired. Please sign in again to save changes.');
+  const hydratedDraft = toPlainFirestoreObject(hydrateWeddingContent(draft));
+
+  if (adminSessionProvider === 'firebase') {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      throw new Error('Your Firebase session has expired. Please sign in with Google again.');
     }
+
+    const cmsPath = 'wedding_cms/primary';
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(doc(db, 'wedding_cms', 'primary'));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, cmsPath);
+    }
+
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as {
+          published?: WeddingContent;
+          publishedVersionNumber?: number;
+          lastPublishedAt?: string;
+        })
+      : null;
 
     const now = new Date().toISOString();
-    const { data: existing, error: readErr } = await client
-      .from('wedding_settings')
-      .select('published_payload, published_translations_ta, published_version_number, last_published_at')
-      .eq('id', 'primary')
-      .maybeSingle();
+    const currentPublished = toPlainFirestoreObject(
+      hydrateWeddingContent(existingData?.published || createEmptyWeddingContent()),
+    );
+    const hasChanges = JSON.stringify(hydratedDraft) !== JSON.stringify(currentPublished);
 
-    if (readErr) {
-      throw new Error(`Could not read existing settings before saving: ${readErr.message}`);
+    try {
+      await setDoc(doc(db, 'wedding_cms', 'primary'), {
+        draft: hydratedDraft,
+        published: currentPublished,
+        hasUnpublishedChanges: hasChanges,
+        lastDraftSavedAt: now,
+        lastPublishedAt: String(existingData?.lastPublishedAt || ''),
+        publishedVersionNumber: Number(existingData?.publishedVersionNumber ?? 0),
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, cmsPath);
     }
 
-    const { data: savedRow, error } = await client
-      .from('wedding_settings')
-      .upsert({
-        id: 'primary',
-        draft_payload: hydratedDraft,
-        published_payload: existing?.published_payload ?? createEmptyWeddingContent(),
-        draft_translations_ta: hydratedDraft.translations?.ta ?? {},
-        published_translations_ta: existing?.published_translations_ta ?? {},
-        section_visibility: hydratedDraft.sectionVisibility ?? [],
-        has_unpublished_changes: true,
-        published_version_number: existing?.published_version_number ?? 0,
-        last_draft_saved_at: now,
-        last_published_at: existing?.last_published_at ?? now,
-        updated_by: userData.user.id,
-      })
-      .select('id, last_draft_saved_at')
-      .single();
-
-    if (error || !savedRow) {
-      throw new Error(`Failed to save draft to Supabase: ${error?.message || 'Database write rejected.'}`);
-    }
-
-    await syncNormalizedSupabaseTables(client, 'draft', hydratedDraft);
-
-    const state = await fetchAdminCmsState();
-    return state.cms;
+    const refreshed = await fetchAdminCmsState();
+    return refreshed.cms;
   }
 
   const res = await fetch('/api/admin/draft', {
     method: 'PUT',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getBearerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ draft: hydratedDraft }),
   });
   const parsed = await safeReadJson<{ cms?: CmsState; error?: string }>(res);
@@ -1082,56 +691,56 @@ export async function publishWeddingContent(
   draft: WeddingContent,
   note: string,
 ): Promise<{ cms: CmsState; version: PublishedVersion }> {
-  const hydratedDraft = hydrateWeddingContent(draft);
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const { data: userData } = await client.auth.getUser();
-    if (!userData.user) {
-      throw new Error('Your Supabase session has expired. Please sign in again to publish.');
+  const hydratedDraft = toPlainFirestoreObject(hydrateWeddingContent(draft));
+
+  if (adminSessionProvider === 'firebase') {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Your Firebase session has expired. Please sign in with Google again.');
     }
 
     const current = await fetchAdminCmsState();
     const nextVersion = current.cms.publishedVersionNumber + 1;
     const now = new Date().toISOString();
-    const { data: savedRow, error: upsertErr } = await client
-      .from('wedding_settings')
-      .upsert({
-        id: 'primary',
-        draft_payload: hydratedDraft,
-        published_payload: hydratedDraft,
-        draft_translations_ta: hydratedDraft.translations?.ta ?? {},
-        published_translations_ta: hydratedDraft.translations?.ta ?? {},
-        section_visibility: hydratedDraft.sectionVisibility ?? [],
-        has_unpublished_changes: false,
-        published_version_number: nextVersion,
-        last_draft_saved_at: now,
-        last_published_at: now,
-        updated_by: userData.user.id,
-      })
-      .select('id, published_version_number')
-      .single();
+    const cleanNote = (note || '').trim().slice(0, 200) || `Published update v${nextVersion}`;
+    const publishedBy = (adminEmailCache || user.email || 'Admin').slice(0, 120);
+    const versionId = `v${nextVersion}-${Date.now()}`;
 
-    if (upsertErr || !savedRow) {
-      throw new Error(`Failed to publish to Supabase: ${upsertErr?.message || 'Write rejected.'}`);
-    }
+    const batch = writeBatch(db);
 
-    await syncNormalizedSupabaseTables(client, 'draft', hydratedDraft);
-    await syncNormalizedSupabaseTables(client, 'published', hydratedDraft);
+    batch.set(doc(db, 'wedding_cms', 'primary'), {
+      draft: hydratedDraft,
+      published: hydratedDraft,
+      hasUnpublishedChanges: false,
+      lastDraftSavedAt: now,
+      lastPublishedAt: now,
+      publishedVersionNumber: nextVersion,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
 
-    const { data: vRow, error: verErr } = await client
-      .from('published_versions')
-      .insert({
-        version_number: nextVersion,
-        published_at: now,
-        published_by: adminEmailCache || userData.user.email || 'Admin',
-        note,
-        content: hydratedDraft,
-      })
-      .select('*')
-      .single();
+    batch.set(doc(db, 'public_wedding_site', 'primary'), {
+      versionNumber: nextVersion,
+      isPublished: true,
+      lastPublishedAt: now,
+      content: hydratedDraft,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
 
-    if (verErr) {
-      throw new Error(`Published live content, but failed saving version history: ${verErr.message}`);
+    batch.set(doc(db, 'wedding_cms', 'primary', 'versions', versionId), {
+      versionNumber: nextVersion,
+      publishedAt: now,
+      publishedBy,
+      note: cleanNote,
+      content: hydratedDraft,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'wedding_cms/primary');
     }
 
     const refreshed = await fetchAdminCmsState();
@@ -1139,11 +748,11 @@ export async function publishWeddingContent(
     return {
       cms: refreshed.cms,
       version: {
-        id: String(vRow?.id ?? `v${nextVersion}`),
+        id: versionId,
         versionNumber: nextVersion,
         publishedAt: now,
-        publishedBy: adminEmailCache || userData.user.email || 'Admin',
-        note,
+        publishedBy,
+        note: cleanNote,
         content: hydratedDraft,
       },
     };
@@ -1151,7 +760,7 @@ export async function publishWeddingContent(
 
   const res = await fetch('/api/admin/publish', {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getBearerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ draft: hydratedDraft, note }),
   });
   const parsed = await safeReadJson<{
@@ -1176,22 +785,28 @@ export async function publishWeddingContent(
 }
 
 export async function restorePublishedVersion(versionId: string): Promise<CmsState> {
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const { data: versionRow, error } = await client
-      .from('published_versions')
-      .select('*')
-      .eq('id', versionId)
-      .maybeSingle();
-    if (error || !versionRow?.content) {
-      throw new Error(error?.message || 'Version not found.');
+  if (adminSessionProvider === 'firebase') {
+    const versionPath = `wedding_cms/primary/versions/${versionId}`;
+    let vSnap;
+    try {
+      vSnap = await getDoc(doc(db, 'wedding_cms', 'primary', 'versions', versionId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, versionPath);
     }
-    return saveDraftContent(versionRow.content as WeddingContent);
+
+    if (!vSnap.exists()) {
+      throw new Error('Selected historical version was not found.');
+    }
+    const vData = vSnap.data() as { content?: WeddingContent };
+    if (!vData.content) {
+      throw new Error('Selected version has no content snapshot.');
+    }
+    return saveDraftContent(vData.content);
   }
 
   const res = await fetch(`/api/admin/restore/${encodeURIComponent(versionId)}`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: await getBearerHeaders(),
   });
   const parsed = await safeReadJson<{ cms?: CmsState; error?: string }>(res);
   if (!parsed.isJson || !parsed.data) {
@@ -1204,33 +819,40 @@ export async function restorePublishedVersion(versionId: string): Promise<CmsSta
 }
 
 export async function discardDraftChanges(): Promise<CmsState> {
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
+  if (adminSessionProvider === 'firebase') {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      throw new Error('Your Firebase session has expired. Please sign in with Google again.');
+    }
     const current = await fetchAdminCmsState();
     if (current.cms.publishedVersionNumber === 0) {
       throw new Error('No published version exists yet to revert to.');
     }
+
     const now = new Date().toISOString();
-    const { error } = await client
-      .from('wedding_settings')
-      .update({
-        draft_payload: current.cms.published,
-        draft_translations_ta: current.cms.published.translations?.ta ?? {},
-        has_unpublished_changes: false,
-        last_draft_saved_at: now,
-      })
-      .eq('id', 'primary');
-    if (error) {
-      throw new Error(`Failed to discard draft: ${error.message}`);
+    const publishedPlain = toPlainFirestoreObject(current.cms.published);
+    const cmsPath = 'wedding_cms/primary';
+    try {
+      await setDoc(doc(db, 'wedding_cms', 'primary'), {
+        draft: publishedPlain,
+        published: publishedPlain,
+        hasUnpublishedChanges: false,
+        lastDraftSavedAt: now,
+        lastPublishedAt: current.cms.lastPublishedAt || now,
+        publishedVersionNumber: current.cms.publishedVersionNumber,
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, cmsPath);
     }
-    await syncNormalizedSupabaseTables(client, 'draft', current.cms.published);
     const refreshed = await fetchAdminCmsState();
     return refreshed.cms;
   }
 
   const res = await fetch('/api/admin/reset-draft', {
     method: 'POST',
-    headers: authHeaders(),
+    headers: await getBearerHeaders(),
   });
   const parsed = await safeReadJson<{ cms?: CmsState; error?: string }>(res);
   if (!parsed.isJson || !parsed.data) {
@@ -1246,38 +868,12 @@ export async function uploadMediaAsset(file: File): Promise<{ asset: MediaAsset;
   if (file.size > 8 * 1024 * 1024) {
     throw new Error('File exceeds the 8 MB upload limit.');
   }
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
-    const pathName = `uploads/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const { error } = await client.storage.from('wedding-media').upload(pathName, file, {
-      contentType: file.type || undefined,
-      upsert: false,
-    });
-    if (error) {
-      throw new Error(`Supabase Storage upload failed: ${error.message}`);
-    }
-    const { data: pub } = client.storage.from('wedding-media').getPublicUrl(pathName);
-    const asset: MediaAsset = {
-      id: pathName,
-      name: file.name,
-      url: pub.publicUrl,
-      mimeType: file.type,
-      size: file.size,
-      uploadedAt: new Date().toISOString(),
-    };
-    const mediaList = await listSupabaseMedia(client);
-    return {
-      asset,
-      media: mediaList.some((m) => m.id === asset.id) ? mediaList : [asset, ...mediaList],
-    };
-  }
 
   const formData = new FormData();
   formData.append('file', file);
   const res = await fetch('/api/admin/upload', {
     method: 'POST',
-    headers: authHeaders(),
+    headers: await getBearerHeaders(),
     body: formData,
   });
   const parsed = await safeReadJson<{
@@ -1291,22 +887,72 @@ export async function uploadMediaAsset(file: File): Promise<{ asset: MediaAsset;
   if (!res.ok || !parsed.data.asset) {
     throw new Error(parsed.data.error || 'Failed to upload media file.');
   }
-  return { asset: parsed.data.asset, media: parsed.data.media || [] };
+
+  const uploadedAsset = parsed.data.asset;
+
+  if (adminSessionProvider === 'firebase' && auth.currentUser) {
+    const uid = auth.currentUser.uid;
+    const docId = uploadedAsset.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) || `media-${Date.now()}`;
+    const assetPath = `media_assets/${docId}`;
+    try {
+      await setDoc(doc(db, 'media_assets', docId), {
+        name: uploadedAsset.name.slice(0, 120),
+        url: uploadedAsset.url.slice(0, 500),
+        mimeType: (uploadedAsset.mimeType || 'image/jpeg').slice(0, 80),
+        size: Math.max(0, Number(uploadedAsset.size || 0)),
+        uploadedAt: uploadedAsset.uploadedAt || new Date().toISOString(),
+        uploadedBy: uid,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, assetPath);
+    }
+
+    const mediaList = await listFirestoreMediaAssets();
+    return {
+      asset: { ...uploadedAsset, id: docId },
+      media: mediaList,
+    };
+  }
+
+  return { asset: uploadedAsset, media: parsed.data.media || [] };
 }
 
 export async function deleteMediaAsset(id: string): Promise<MediaAsset[]> {
-  const client = getSupabaseClient();
-  if (adminSessionProvider === 'supabase' && client) {
-    const { error } = await client.storage.from('wedding-media').remove([id]);
-    if (error) {
-      throw new Error(`Failed to remove media from Supabase Storage: ${error.message}`);
+  if (adminSessionProvider === 'firebase') {
+    const docPath = `media_assets/${id}`;
+    let fileUrl = '';
+    try {
+      const snap = await getDoc(doc(db, 'media_assets', id));
+      if (snap.exists()) {
+        fileUrl = String((snap.data() as { url?: string }).url || '');
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, docPath);
     }
-    return listSupabaseMedia(client);
+
+    try {
+      const queryUrl = fileUrl ? `?url=${encodeURIComponent(fileUrl)}` : '';
+      await fetch(`/api/admin/media/${encodeURIComponent(id)}${queryUrl}`, {
+        method: 'DELETE',
+        headers: await getBearerHeaders(),
+      });
+    } catch {
+      // Physical file cleanup is best-effort if missing
+    }
+
+    try {
+      await deleteDoc(doc(db, 'media_assets', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+
+    return listFirestoreMediaAssets();
   }
 
   const res = await fetch(`/api/admin/media/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: authHeaders(),
+    headers: await getBearerHeaders(),
   });
   const parsed = await safeReadJson<{ media?: MediaAsset[]; error?: string }>(res);
   if (!parsed.isJson || !parsed.data) {
@@ -1318,417 +964,20 @@ export async function deleteMediaAsset(id: string): Promise<MediaAsset[]> {
   return parsed.data.media || [];
 }
 
-// =========================================================================
-// SUPABASE RUNTIME CONFIGURATION API (ADMIN ONLY)
-// Works with server-side encrypted Express routes AND gracefully on static builds
-// =========================================================================
-
-function buildStaticSupabaseSummary(): SupabaseConfigSummary {
-  const active = getActiveSupabaseRuntimeConfig();
+export async function checkFirebaseDatabaseHealth(): Promise<{
+  projectId: string;
+  firestoreDatabaseId: string;
+  authDomain: string;
+  ok: boolean;
+  offline: boolean;
+  latencyMs: number;
+  error?: string;
+}> {
+  const result = await testFirestoreConnection();
   return {
-    configured: active.configured,
-    source: active.source,
-    projectName: active.projectName,
-    projectUrl: active.projectUrl,
-    maskedKey: maskPublishableKey(active.publishableKey),
-    publishableKey: active.publishableKey,
-    description:
-      staticDescription ||
-      (active.source === 'env'
-        ? 'Loaded from Render / hosting environment variables (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY).'
-        : ''),
-    connectionStatus: staticLastStatus ?? active.connectionStatus,
-    databaseStatus: staticDatabaseStatus,
-    storageStatus: staticStorageStatus,
-    lastTestedAt: staticLastTestedAt ?? active.lastTestedAt,
-    lastUpdatedAt: active.lastUpdatedAt,
-    updatedBy: active.source === 'env' ? 'Environment Variable' : adminEmailCache,
-    hasPreviousConfig: Boolean(staticPreviousRuntimeConfig),
-    previousConfigPreview: staticPreviousRuntimeConfig
-      ? {
-          projectName: staticPreviousRuntimeConfig.projectName || 'Previous Project',
-          projectUrl: staticPreviousRuntimeConfig.projectUrl,
-          updatedAt:
-            staticPreviousRuntimeConfig.lastUpdatedAt || new Date().toISOString(),
-        }
-      : null,
-    encryptionPersistedViaEnv: active.source === 'env',
+    projectId: FIREBASE_APP_CONFIG.projectId,
+    firestoreDatabaseId: FIREBASE_APP_CONFIG.firestoreDatabaseId,
+    authDomain: FIREBASE_APP_CONFIG.authDomain,
+    ...result,
   };
-}
-
-async function runBrowserSupabaseConnectionTest(
-  rawUrl: string,
-  rawKey: string,
-): Promise<SupabaseTestResult> {
-  const started = Date.now();
-  const testedAt = new Date().toISOString();
-
-  const urlCheck = validateSupabaseUrl(rawUrl);
-  if (!urlCheck.valid || !urlCheck.normalizedUrl) {
-    return {
-      ok: false,
-      status: rawUrl.trim() ? 'Connection Failed' : 'Configuration Missing',
-      databaseStatus: 'Not Configured',
-      storageStatus: 'Not Configured',
-      message: urlCheck.error || 'Invalid Supabase Project URL.',
-      testedAt,
-      latencyMs: Date.now() - started,
-      tables: [],
-    };
-  }
-
-  const keyCheck = validateSupabasePublishableKey(rawKey);
-  if (!keyCheck.valid) {
-    return {
-      ok: false,
-      status: rawKey.trim() ? 'Authentication Error' : 'Configuration Missing',
-      databaseStatus: 'Not Configured',
-      storageStatus: 'Not Configured',
-      message: keyCheck.error || 'Invalid Supabase Publishable Key.',
-      testedAt,
-      latencyMs: Date.now() - started,
-      tables: [],
-    };
-  }
-
-  const normalizedUrl = urlCheck.normalizedUrl;
-  const cleanKey = rawKey.trim();
-  const headers: Record<string, string> = {
-    apikey: cleanKey,
-    Accept: 'application/json',
-  };
-  if (keyCheck.keyKind === 'anon_jwt') {
-    headers.Authorization = `Bearer ${cleanKey}`;
-  }
-
-  let authStatus = 0;
-  try {
-    const authRes = await fetch(`${normalizedUrl}/auth/v1/settings`, {
-      method: 'GET',
-      headers,
-    });
-    authStatus = authRes.status;
-  } catch (err: unknown) {
-    const detail = err instanceof Error ? err.message : 'Network error';
-    return {
-      ok: false,
-      status: 'Connection Failed',
-      databaseStatus: 'Unreachable',
-      storageStatus: 'Unreachable',
-      message: `Could not reach the Supabase project URL (${detail}). Verify your project URL is correct, active, and unpaused.`,
-      testedAt,
-      latencyMs: Date.now() - started,
-      tables: [],
-    };
-  }
-
-  if (authStatus === 401 || authStatus === 403) {
-    return {
-      ok: false,
-      status: 'Authentication Error',
-      databaseStatus: 'Access Restricted',
-      storageStatus: 'Access Restricted',
-      message: 'Supabase rejected the Publishable / Anon Key (401/403). Verify the key matches this project.',
-      testedAt,
-      latencyMs: Date.now() - started,
-      tables: [],
-    };
-  }
-  if (authStatus < 200 || authStatus >= 300) {
-    return {
-      ok: false,
-      status: 'Connection Failed',
-      databaseStatus: 'Unreachable',
-      storageStatus: 'Unreachable',
-      message: `Supabase gateway returned unexpected HTTP ${authStatus}.`,
-      testedAt,
-      latencyMs: Date.now() - started,
-      tables: [],
-    };
-  }
-
-  const tables: TableCheckResult[] = [];
-  let missingCount = 0;
-  let reachableCount = 0;
-  let anyAuthBlocked = false;
-
-  for (const table of REQUIRED_PUBLIC_TABLES) {
-    try {
-      const res = await fetch(`${normalizedUrl}/rest/v1/${table}?select=*&limit=1`, {
-        method: 'GET',
-        headers,
-      });
-      if (res.status >= 200 && res.status < 300) {
-        reachableCount += 1;
-        tables.push({ table, accessible: true, detail: 'Reachable under RLS' });
-      } else if (res.status === 404) {
-        missingCount += 1;
-        tables.push({ table, accessible: false, detail: 'Table/view missing — run supabase/schema.sql' });
-      } else if (res.status === 401 || res.status === 403) {
-        anyAuthBlocked = true;
-        tables.push({ table, accessible: false, detail: 'Blocked by API key or RLS policy' });
-      } else {
-        tables.push({ table, accessible: false, detail: `HTTP ${res.status}` });
-      }
-    } catch {
-      tables.push({ table, accessible: false, detail: 'Request failed' });
-    }
-  }
-
-  let storageStatus: SupabaseSubStatus = 'Unreachable';
-  try {
-    const sRes = await fetch(`${normalizedUrl}/storage/v1/object/list/wedding-media`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prefix: '', limit: 1 }),
-    });
-    if (sRes.status >= 200 && sRes.status < 300) {
-      storageStatus = 'Healthy';
-    } else if (sRes.status === 400 || sRes.status === 401 || sRes.status === 403 || sRes.status === 404) {
-      storageStatus = 'Access Restricted';
-    }
-  } catch {
-    storageStatus = 'Unreachable';
-  }
-
-  let finalStatus: SupabaseConnectionStatus = 'Connected';
-  let databaseStatus: SupabaseSubStatus = 'Healthy';
-  let message = 'Connected to Supabase. Database tables and RLS policies are reachable.';
-
-  if (anyAuthBlocked && reachableCount === 0) {
-    finalStatus = 'Database Access Error';
-    databaseStatus = 'Access Restricted';
-    message = 'Connected to Supabase Auth, but database access was blocked by RLS/permissions.';
-  } else if (missingCount > 0) {
-    finalStatus = 'Database Access Error';
-    databaseStatus = 'Missing Tables';
-    message = 'Supabase project is reachable, but required wedding tables are missing. Run supabase/schema.sql first.';
-  } else if (reachableCount === 0) {
-    finalStatus = 'Database Access Error';
-    databaseStatus = 'Unreachable';
-    message = 'PostgREST endpoint did not return accessible wedding tables.';
-  }
-
-  const ok = finalStatus === 'Connected';
-  return {
-    ok,
-    status: finalStatus,
-    databaseStatus,
-    storageStatus,
-    message,
-    testedAt,
-    latencyMs: Date.now() - started,
-    tables,
-    verificationToken: ok ? `client-verified:${testedAt}` : undefined,
-  };
-}
-
-export async function fetchSupabaseConfig(): Promise<SupabaseConfigSummary> {
-  if (adminSessionProvider !== 'supabase') {
-    try {
-      const res = await fetch('/api/admin/supabase/config', {
-        headers: authHeaders(),
-        cache: 'no-store',
-      });
-      const parsed = await safeReadJson<{ config?: SupabaseConfigSummary; error?: string }>(res);
-      if (res.ok && parsed.isJson && parsed.data?.config) {
-        return parsed.data.config;
-      }
-    } catch {
-      // Server unreachable; fall through safely to static runtime summary
-    }
-  }
-
-  return buildStaticSupabaseSummary();
-}
-
-export async function testSupabaseConnection(payload: {
-  useExisting?: boolean;
-  projectUrl?: string;
-  publishableKey?: string;
-}): Promise<{ result: SupabaseTestResult; config: SupabaseConfigSummary }> {
-  if (adminSessionProvider !== 'supabase') {
-    try {
-      const res = await fetch('/api/admin/supabase/test', {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-      });
-      const parsed = await safeReadJson<{
-        result?: SupabaseTestResult;
-        config?: SupabaseConfigSummary;
-        error?: string;
-      }>(res);
-      if (res.ok && parsed.isJson && parsed.data?.result && parsed.data?.config) {
-        return { result: parsed.data.result, config: parsed.data.config };
-      }
-    } catch {
-      // Server test route unreachable; run direct browser test below
-    }
-  }
-
-  // Direct Supabase connection test in browser (always works directly against Supabase endpoints)
-  const active = getActiveSupabaseRuntimeConfig();
-  const targetUrl = payload.useExisting ? active.projectUrl : payload.projectUrl || '';
-  const targetKey = payload.useExisting ? active.publishableKey : payload.publishableKey || '';
-  const result = await runBrowserSupabaseConnectionTest(targetUrl, targetKey);
-  if (payload.useExisting) {
-    staticLastStatus = result.status;
-    staticDatabaseStatus = result.databaseStatus;
-    staticStorageStatus = result.storageStatus;
-    if (result.ok) {
-      staticLastTestedAt = result.testedAt;
-    }
-  }
-  return { result, config: buildStaticSupabaseSummary() };
-}
-
-export async function saveSupabaseConfig(payload: {
-  projectName: string;
-  projectUrl: string;
-  publishableKey: string;
-  description: string;
-  verificationToken: string;
-}): Promise<SupabaseConfigSummary> {
-  let serverSavedSummary: SupabaseConfigSummary | null = null;
-  if (adminSessionProvider !== 'supabase') {
-    try {
-      const res = await fetch('/api/admin/supabase/config', {
-        method: 'PUT',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-      });
-      const parsed = await safeReadJson<{
-        config?: SupabaseConfigSummary;
-        publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
-        error?: string;
-      }>(res);
-      if (res.ok && parsed.isJson && parsed.data?.config) {
-        serverSavedSummary = parsed.data.config;
-        if (parsed.data.publicRuntimeConfig) {
-          applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
-          broadcastSupabaseConfigChanged();
-        }
-      }
-    } catch {
-      // Server route unreachable; fall through to browser-side save
-    }
-  }
-
-  if (serverSavedSummary) {
-    return serverSavedSummary;
-  }
-
-  // Direct browser verification & persistent localStorage config for static/Supabase sessions
-  const verify = await runBrowserSupabaseConnectionTest(payload.projectUrl, payload.publishableKey);
-  if (!verify.ok) {
-    throw new Error(verify.message || 'Connection test must pass before activating configuration.');
-  }
-
-  const current = getActiveSupabaseRuntimeConfig();
-  if (current.configured) {
-    staticPreviousRuntimeConfig = { ...current };
-  }
-  const normalizedUrl = validateSupabaseUrl(payload.projectUrl).normalizedUrl || payload.projectUrl.trim();
-  const now = new Date().toISOString();
-  const nextRuntime: PublicSupabaseRuntimeConfig = {
-    configured: true,
-    source: 'runtime',
-    projectName: payload.projectName.trim() || new URL(normalizedUrl).hostname,
-    projectUrl: normalizedUrl,
-    publishableKey: payload.publishableKey.trim(),
-    connectionStatus: 'Connected',
-    lastTestedAt: verify.testedAt,
-    lastUpdatedAt: now,
-  };
-  staticLastStatus = 'Connected';
-  staticDatabaseStatus = verify.databaseStatus;
-  staticStorageStatus = verify.storageStatus;
-  staticLastTestedAt = verify.testedAt;
-  staticDescription = payload.description.trim();
-
-  applyRuntimeSupabaseConfig(nextRuntime);
-  broadcastSupabaseConfigChanged();
-  return buildStaticSupabaseSummary();
-}
-
-export async function restorePreviousSupabaseConfig(): Promise<SupabaseConfigSummary> {
-  if (adminSessionProvider !== 'supabase') {
-    try {
-      const res = await fetch('/api/admin/supabase/restore', {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const parsed = await safeReadJson<{
-        config?: SupabaseConfigSummary;
-        publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
-        error?: string;
-      }>(res);
-      if (res.ok && parsed.isJson && parsed.data?.config) {
-        if (parsed.data.publicRuntimeConfig) {
-          applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
-          broadcastSupabaseConfigChanged();
-        }
-        return parsed.data.config;
-      }
-    } catch {
-      // Server unreachable; fall through to client restore
-    }
-  }
-
-  if (!staticPreviousRuntimeConfig) {
-    throw new Error('No previous working configuration is available to restore.');
-  }
-  const current = getActiveSupabaseRuntimeConfig();
-  const toRestore = staticPreviousRuntimeConfig;
-  staticPreviousRuntimeConfig = current.configured ? { ...current } : null;
-  applyRuntimeSupabaseConfig(toRestore);
-  broadcastSupabaseConfigChanged();
-  return buildStaticSupabaseSummary();
-}
-
-export async function clearSupabaseConfig(): Promise<SupabaseConfigSummary> {
-  if (adminSessionProvider !== 'supabase') {
-    try {
-      const res = await fetch('/api/admin/supabase/config', {
-        method: 'DELETE',
-        headers: authHeaders(),
-      });
-      const parsed = await safeReadJson<{
-        config?: SupabaseConfigSummary;
-        publicRuntimeConfig?: PublicSupabaseRuntimeConfig;
-        error?: string;
-      }>(res);
-      if (res.ok && parsed.isJson && parsed.data?.config) {
-        if (parsed.data.publicRuntimeConfig) {
-          applyRuntimeSupabaseConfig(parsed.data.publicRuntimeConfig);
-          broadcastSupabaseConfigChanged();
-        }
-        return parsed.data.config;
-      }
-    } catch {
-      // Server unreachable; fall through to client clear
-    }
-  }
-
-  const current = getActiveSupabaseRuntimeConfig();
-  if (current.configured) {
-    staticPreviousRuntimeConfig = { ...current };
-  }
-  staticLastStatus = null;
-  staticDatabaseStatus = 'Not Configured';
-  staticStorageStatus = 'Not Configured';
-  staticDescription = '';
-  applyRuntimeSupabaseConfig({
-    configured: false,
-    source: 'none',
-    projectName: '',
-    projectUrl: '',
-    publishableKey: '',
-    connectionStatus: 'Configuration Missing',
-    lastTestedAt: null,
-    lastUpdatedAt: null,
-  });
-  broadcastSupabaseConfigChanged();
-  return buildStaticSupabaseSummary();
 }

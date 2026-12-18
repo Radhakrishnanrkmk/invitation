@@ -1,0 +1,299 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'smitsmit0012@gmail.com' ||
+        request.auth.token.email == 'madhan@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidAdmin(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.role in ['super_admin', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeddingContentMap(content) {
+      return content is map
+        && content.keys().hasAll([
+          'couple',
+          'dates',
+          'story',
+          'ceremonies',
+          'gallery',
+          'typography',
+          'theme',
+          'animations',
+          'music',
+          'sections'
+        ]);
+    }
+
+    function isValidPublicWeddingSite(data) {
+      return data.keys().hasAll([
+          'versionNumber',
+          'isPublished',
+          'lastPublishedAt',
+          'content',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'versionNumber',
+          'isPublished',
+          'lastPublishedAt',
+          'content',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.versionNumber is number && data.versionNumber >= 0 && data.versionNumber <= 1000000
+        && data.isPublished is bool
+        && data.lastPublishedAt is string && data.lastPublishedAt.size() <= 64
+        && isValidWeddingContentMap(data.content)
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidWeddingCmsState(data) {
+      return data.keys().hasAll([
+          'draft',
+          'published',
+          'hasUnpublishedChanges',
+          'lastDraftSavedAt',
+          'lastPublishedAt',
+          'publishedVersionNumber',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'draft',
+          'published',
+          'hasUnpublishedChanges',
+          'lastDraftSavedAt',
+          'lastPublishedAt',
+          'publishedVersionNumber',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && isValidWeddingContentMap(data.draft)
+        && isValidWeddingContentMap(data.published)
+        && data.hasUnpublishedChanges is bool
+        && data.lastDraftSavedAt is string && data.lastDraftSavedAt.size() <= 64
+        && data.lastPublishedAt is string && data.lastPublishedAt.size() <= 64
+        && data.publishedVersionNumber is number
+        && data.publishedVersionNumber >= 0
+        && data.publishedVersionNumber <= 1000000
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPublishedVersion(data) {
+      return data.keys().hasAll([
+          'versionNumber',
+          'publishedAt',
+          'publishedBy',
+          'note',
+          'content',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'versionNumber',
+          'publishedAt',
+          'publishedBy',
+          'note',
+          'content',
+          'createdAt'
+        ])
+        && data.versionNumber is number && data.versionNumber >= 1 && data.versionNumber <= 1000000
+        && data.publishedAt is string && data.publishedAt.size() >= 1 && data.publishedAt.size() <= 64
+        && data.publishedBy is string && data.publishedBy.size() >= 1 && data.publishedBy.size() <= 120
+        && data.note is string && data.note.size() <= 200
+        && isValidWeddingContentMap(data.content)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'name',
+          'url',
+          'mimeType',
+          'size',
+          'uploadedAt',
+          'uploadedBy',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'url',
+          'mimeType',
+          'size',
+          'uploadedAt',
+          'uploadedBy',
+          'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 500
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80
+        && data.size is number && data.size >= 0 && data.size <= 10485760
+        && data.uploadedAt is string && data.uploadedAt.size() >= 1 && data.uploadedAt.size() <= 64
+        && data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 128
+        && data.uploadedBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uploadedBy == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Match Rules
+    // =========================================================================
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isValidId(uid)
+        && isVerifiedUser()
+        && isValidAdmin(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrappedAdmin() && request.auth.uid == uid && incoming().uid == request.auth.uid) ||
+          isAdmin()
+        );
+      allow update: if isValidId(uid)
+        && isAdmin()
+        && isValidAdmin(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /public_wedding_site/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && isAdmin()
+        && isValidPublicWeddingSite(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && isAdmin()
+        && isValidPublicWeddingSite(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'versionNumber',
+          'isPublished',
+          'lastPublishedAt',
+          'content',
+          'updatedAt',
+          'updatedBy'
+        ]);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /wedding_cms/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && isAdmin()
+        && isValidWeddingCmsState(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && isAdmin()
+        && isValidWeddingCmsState(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'draft',
+          'published',
+          'hasUnpublishedChanges',
+          'lastDraftSavedAt',
+          'lastPublishedAt',
+          'publishedVersionNumber',
+          'updatedAt',
+          'updatedBy'
+        ]);
+      allow delete: if false;
+
+      match /versions/{versionId} {
+        allow get: if isValidId(docId)
+          && isValidId(versionId)
+          && isAdmin()
+          && exists(/databases/$(database)/documents/wedding_cms/$(docId));
+        allow list: if isValidId(docId)
+          && isAdmin()
+          && exists(/databases/$(database)/documents/wedding_cms/$(docId))
+          && existing().versionNumber is number;
+        allow create: if isValidId(docId)
+          && isValidId(versionId)
+          && isAdmin()
+          && isValidPublishedVersion(incoming())
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/wedding_cms/$(docId));
+        allow update: if false;
+        allow delete: if isValidId(docId) && isValidId(versionId) && isAdmin();
+      }
+    }
+
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && isAdmin();
+      allow list: if isAdmin() && existing().uploadedBy is string;
+      allow create: if isValidId(assetId)
+        && isAdmin()
+        && isValidMediaAsset(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+  }
+}

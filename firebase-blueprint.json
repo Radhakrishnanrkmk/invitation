@@ -1,0 +1,230 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized CMS administrator profile registered in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin"],
+          "description": "Administrative role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin record was last updated."
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "PublicWeddingSite": {
+      "title": "PublicWeddingSite",
+      "description": "Publicly published bilingual wedding invitation state read by guests.",
+      "type": "object",
+      "properties": {
+        "versionNumber": {
+          "type": "number",
+          "description": "Monotonic published version number."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Whether the invitation is currently published live."
+        },
+        "lastPublishedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the latest publish.",
+          "maxLength": 64
+        },
+        "content": {
+          "type": "object",
+          "description": "Complete published WeddingContent object including English and Tamil translations."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the administrator who published this version.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["versionNumber", "isPublished", "lastPublishedAt", "content", "updatedAt", "updatedBy"]
+    },
+    "WeddingCmsState": {
+      "title": "WeddingCmsState",
+      "description": "Admin-only CMS draft and published snapshot state.",
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "object",
+          "description": "Current editable draft WeddingContent."
+        },
+        "published": {
+          "type": "object",
+          "description": "Current live published WeddingContent."
+        },
+        "hasUnpublishedChanges": {
+          "type": "boolean",
+          "description": "Whether draft differs from published."
+        },
+        "lastDraftSavedAt": {
+          "type": "string",
+          "description": "ISO timestamp when draft was last saved.",
+          "maxLength": 64
+        },
+        "lastPublishedAt": {
+          "type": "string",
+          "description": "ISO timestamp when site was last published.",
+          "maxLength": 64
+        },
+        "publishedVersionNumber": {
+          "type": "number",
+          "description": "Latest published version number."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when CMS state was updated."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the administrator who last updated CMS state.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "draft",
+        "published",
+        "hasUnpublishedChanges",
+        "lastDraftSavedAt",
+        "lastPublishedAt",
+        "publishedVersionNumber",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PublishedVersionRecord": {
+      "title": "PublishedVersionRecord",
+      "description": "Immutable snapshot of a published wedding invitation version.",
+      "type": "object",
+      "properties": {
+        "versionNumber": {
+          "type": "number",
+          "description": "Published version number."
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "ISO timestamp when published.",
+          "maxLength": 64
+        },
+        "publishedBy": {
+          "type": "string",
+          "description": "Email of the administrator who published this version.",
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "description": "Release note for this version.",
+          "maxLength": 200
+        },
+        "content": {
+          "type": "object",
+          "description": "Frozen WeddingContent snapshot for this version."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when snapshot was recorded."
+        }
+      },
+      "required": ["versionNumber", "publishedAt", "publishedBy", "note", "content", "createdAt"]
+    },
+    "MediaAssetRecord": {
+      "title": "MediaAssetRecord",
+      "description": "Metadata for uploaded wedding photos and background audio assets.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Original display filename.",
+          "maxLength": 120
+        },
+        "url": {
+          "type": "string",
+          "description": "Public or app-relative URL of the media asset.",
+          "maxLength": 500
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the asset.",
+          "maxLength": 80
+        },
+        "size": {
+          "type": "number",
+          "description": "File size in bytes."
+        },
+        "uploadedAt": {
+          "type": "string",
+          "description": "ISO timestamp when asset was uploaded.",
+          "maxLength": 64
+        },
+        "uploadedBy": {
+          "type": "string",
+          "description": "UID of the administrator who uploaded the asset.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when asset record was created."
+        }
+      },
+      "required": ["name", "url", "mimeType", "size", "uploadedAt", "uploadedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized CMS administrator accounts keyed by Firebase Auth UID."
+    },
+    "/public_wedding_site/{docId}": {
+      "schema": { "$ref": "#/entities/PublicWeddingSite" },
+      "description": "Published live wedding invitation content readable by guests and writable only by admins."
+    },
+    "/wedding_cms/{docId}": {
+      "schema": { "$ref": "#/entities/WeddingCmsState" },
+      "description": "Private admin CMS draft and live state document."
+    },
+    "/wedding_cms/{docId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/PublishedVersionRecord" },
+      "description": "Version history snapshots belonging to a wedding CMS document."
+    },
+    "/media_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAssetRecord" },
+      "description": "Media asset metadata managed by administrators."
+    }
+  }
+}

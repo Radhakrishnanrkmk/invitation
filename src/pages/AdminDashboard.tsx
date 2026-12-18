@@ -36,7 +36,7 @@ import { StoryGalleryEditor } from '../admin/StoryGalleryEditor.tsx';
 import { DesignMotionMusicEditor } from '../admin/DesignMotionMusicEditor.tsx';
 import { PublishManager } from '../admin/PublishManager.tsx';
 import { SectionVisibilityManager } from '../admin/SectionVisibilityManager.tsx';
-import { SupabaseConfigPage } from '../admin/SupabaseConfigPage.tsx';
+import { FirebaseDatabaseStatus } from '../admin/FirebaseDatabaseStatus.tsx';
 import { AdminAccountSettings } from '../admin/AdminAccountSettings.tsx';
 import { WeddingPage } from './WeddingPage.tsx';
 
@@ -47,7 +47,7 @@ type AdminTab =
   | 'events'
   | 'story'
   | 'design'
-  | 'supabase'
+  | 'firebase'
   | 'account';
 
 interface AdminDashboardProps {
@@ -66,17 +66,17 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard; pa
   { id: 'story', label: 'Story & Gallery', icon: BookHeart, path: '/admin' },
   { id: 'design', label: 'Design, Motion & Music', icon: Palette, path: '/admin' },
   {
-    id: 'supabase',
-    label: 'Supabase Configuration',
+    id: 'firebase',
+    label: 'Firebase Database',
     icon: Database,
-    path: '/admin/supabase-settings',
+    path: '/admin/firebase',
   },
   { id: 'account', label: 'Admin Account', icon: ShieldCheck, path: '/admin' },
 ];
 
 function getInitialAdminTab(): AdminTab {
-  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin/supabase-settings')) {
-    return 'supabase';
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin/firebase')) {
+    return 'firebase';
   }
   return 'overview';
 }
@@ -132,7 +132,7 @@ export function AdminDashboard({
 
   const selectTab = useCallback((nextTab: AdminTab) => {
     setTab(nextTab);
-    const targetPath = nextTab === 'supabase' ? '/admin/supabase-settings' : '/admin';
+    const targetPath = nextTab === 'firebase' ? '/admin/firebase' : '/admin';
     if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -140,10 +140,10 @@ export function AdminDashboard({
 
   useEffect(() => {
     const onPopState = () => {
-      if (window.location.pathname.startsWith('/admin/supabase-settings')) {
-        setTab('supabase');
+      if (window.location.pathname.startsWith('/admin/firebase')) {
+        setTab('firebase');
       } else if (window.location.pathname.startsWith('/admin')) {
-        setTab((prev) => (prev === 'supabase' ? 'overview' : prev));
+        setTab((prev) => (prev === 'firebase' ? 'overview' : prev));
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -412,7 +412,7 @@ export function AdminDashboard({
             </div>
           </div>
 
-          {tab !== 'supabase' && tab !== 'account' && (
+          {tab !== 'firebase' && tab !== 'account' && (
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
@@ -472,14 +472,8 @@ export function AdminDashboard({
             </div>
           )}
 
-          {tab === 'supabase' ? (
-            <SupabaseConfigPage
-              onConfigApplied={() => {
-                void loadState();
-                onPublishedRefresh();
-              }}
-              onNotify={showToast}
-            />
+          {tab === 'firebase' ? (
+            <FirebaseDatabaseStatus />
           ) : tab === 'account' ? (
             <AdminAccountSettings
               currentEmail={adminEmail}
